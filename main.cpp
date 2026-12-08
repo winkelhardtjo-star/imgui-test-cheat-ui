@@ -414,11 +414,13 @@ static void TitleBar()
     }
 
     ImGui::SetCursorScreenPos(ImVec2(wp.x, wp.y));
-    ImGui::InvisibleButton("##drag", ImVec2(ws.x - 90.f, bar));
-    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+    ImGui::InvisibleButton("##drag", ImVec2(ws.x - 96.f, bar));
+    if (!g_full && !g_min_anim && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left))
     {
-        ReleaseCapture();
-        ::SendMessage(g_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        ImVec2 d = ImGui::GetIO().MouseDelta;
+        RECT wr;
+        ::GetWindowRect(g_hwnd, &wr);
+        ::SetWindowPos(g_hwnd, nullptr, wr.left + (int)d.x, wr.top + (int)d.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     ImGui::SetCursorPos(ImVec2(0, bar));
 }
@@ -838,6 +840,105 @@ struct Mote { float x, y, seed; };
 static Mote g_motes[56];
 static bool g_motes_ready = false;
 
+static const int kRoseH = 34;
+static const int kRoseW = 22;
+static char g_rose_ch[kRoseH][kRoseW];
+static unsigned char g_rose_kind[kRoseH][kRoseW];
+static bool g_rose_built = false;
+
+static void BuildRose()
+{
+    if (g_rose_built)
+        return;
+    g_rose_built = true;
+    const char* bloom = "@#%&*+";
+    const char* leaves = "*+#";
+    for (int y = 0; y < kRoseH; ++y)
+    {
+        for (int x = 0; x < kRoseW; ++x)
+        {
+            float nx = ((x + 0.5f) / (float)kRoseW) * 2.f - 1.f;
+            float ny = 1.f - ((y + 0.5f) / (float)kRoseH) * 2.f;
+            char ch = 0;
+            unsigned char kind = 0;
+            float hx = nx * 1.02f;
+            float hy = ny - 0.40f;
+            bool flower = false;
+            for (int i = 0; i < 18; ++i)
+            {
+                float a = i * 6.2831853f / 18.f;
+                float cx = cosf(a) * 0.18f;
+                float cy = sinf(a) * 0.11f;
+                float dx = hx - cx;
+                float dy = hy - cy;
+                float d = sqrtf(dx * dx + dy * dy);
+                if (fabsf(d - 0.40f) < 0.06f)
+                    flower = true;
+            }
+            if (sqrtf(hx * hx + hy * hy) < 0.20f)
+                flower = true;
+            if (flower)
+            {
+                kind = 1;
+                ch = bloom[(x * 3 + y * 7) % 6];
+            }
+            if (fabsf(nx) < 0.06f && ny < 0.02f && ny > -0.95f)
+            {
+                kind = 2;
+                ch = '|';
+            }
+            auto leaf = [&](float cx, float cy, float rot)
+            {
+                float dx = nx - cx;
+                float dy = ny - cy;
+                float c = cosf(rot), s = sinf(rot);
+                float lx = dx * c + dy * s;
+                float ly = -dx * s + dy * c;
+                return (lx * lx) / 0.18f + (ly * ly) / 0.04f < 1.f;
+            };
+            if (leaf(-0.36f, -0.20f, 0.5f) || leaf(0.38f, -0.36f, -0.55f))
+            {
+                kind = 3;
+                ch = leaves[(x + y * 2) % 3];
+            }
+            g_rose_ch[y][x] = ch;
+            g_rose_kind[y][x] = kind;
+        }
+    }
+}
+
+static void DrawCharRose(ImVec2 origin)
+{
+    BuildRose();
+    ImFont* font = g_mono ? g_mono : g_font;
+    if (!font)
+        return;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float size = 12.f;
+    const float cw = 7.4f;
+    const float ch = 12.2f;
+    for (int y = 0; y < kRoseH; ++y)
+    {
+        for (int x = 0; x < kRoseW; ++x)
+        {
+            if (!g_rose_kind[y][x] || !g_rose_ch[y][x])
+                continue;
+            char tmp[2] = { g_rose_ch[y][x], 0 };
+            ImU32 col = IM_COL32(210, 40, 70, 230);
+            if (g_rose_kind[y][x] == 1)
+            {
+                float ny = 1.f - (y + 0.5f) / (float)kRoseH;
+                int r = 150 + (int)(90.f * (ny + 1.f) * 0.5f);
+                if (r > 255) r = 255;
+                col = IM_COL32(r, 24, 58, 235);
+            }
+            else
+                col = IM_COL32(70, 190, 90, 230);
+            dl->AddText(font, size, ImVec2(origin.x + x * cw, origin.y + y * ch), col, tmp);
+        }
+    }
+}
+
 static void DrawAtmosphere()
 {
     if (!g_motes_ready)
@@ -864,26 +965,6 @@ static void DrawAtmosphere()
     bool stars = g_theme == Theme_Midnight;
     bool petals = g_theme == Theme_Rose;
 
-    if (g_theme == Theme_Rose && g_mono)
-    {
-        static const char* rose[] = {
-            "      @@@@",
-            "    @@@@@@@@",
-            "   @@@@  @@@@",
-            "  @@@  @@  @@@",
-            "   @@@@  @@@@",
-            "    @@@@@@@@",
-            "      @@@@",
-            "       ||",
-            "       ||",
-            "      /  \\"
-        };
-        float x = wp.x + ws.x - 168.f;
-        float y = wp.y + (ws.y - 160.f) * 0.5f;
-        ImU32 col = U32(kGreen, 0.38f);
-        for (int i = 0; i < 10; ++i)
-            dl->AddText(g_mono, 15.f, ImVec2(x, y + i * 16.f), col, rose[i]);
-    }
     if (g_theme == Theme_Christmas && g_mono)
     {
         static const char* tree[] = { "    *", "   ***", "  *****", " *******", "   |||" };
@@ -1664,6 +1745,11 @@ int main(int, char**)
             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus |
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         TitleBar();
+        if (g_theme == Theme_Rose && g_front != Front_Menu)
+        {
+            ImVec2 rose_at(ImGui::GetWindowPos().x + ImGui::GetWindowSize().x - 176.f, ImGui::GetWindowPos().y + 48.f);
+            DrawCharRose(rose_at);
+        }
         if (g_front != Front_Menu)
         {
             DrawFront();
@@ -1677,9 +1763,12 @@ int main(int, char**)
         ImGui::SetCursorPos(ImVec2(gap, top));
         DrawSidebar(body_h);
         ImGui::SameLine(0.f, gap);
-        float page_w = ImGui::GetContentRegionAvail().x - 4.f;
+        float rose_col = (g_theme == Theme_Rose) ? 176.f : 0.f;
+        float page_w = ImGui::GetContentRegionAvail().x - 4.f - rose_col;
         if (page_w < 40.f) page_w = 40.f;
         DrawPage(page_w, body_h);
+        if (rose_col > 0.f)
+            DrawCharRose(ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowSize().x - 170.f, ImGui::GetWindowPos().y + 46.f));
         }
         if (g_front == Front_Menu || g_front == Front_Inject)
             DrawAtmosphere();
