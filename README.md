@@ -2,7 +2,7 @@
 
 One window. The menu **is** the `.exe` window — there is no second panel sitting inside a white Windows frame.
 
-Dark feature list: Legit, Rage, Visuals, Misc, Skins, Config. Tabs, switches, profiles, and the window size ease instead of snapping. Yellow makes the window small, green makes it large, red closes it. The three buttons sit on the right.
+Dark feature list: Legit, Rage, Visuals, Misc, Skins, Config. Opens at the small size, black and white, with a 15px gap around the sidebar and the page. Red closes the program. Yellow sends it to the taskbar. Green fills the whole screen (click again to restore).
 
 Switches only change this window.
 
