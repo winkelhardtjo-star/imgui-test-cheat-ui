@@ -2,7 +2,7 @@
 
 One window. The menu **is** the `.exe` window — there is no second panel sitting inside a white Windows frame.
 
-Dark, macOS Settings style: sidebar, colored icons, grouped rows, switches, slim sliders. Red / yellow / green buttons close, minimize, and snap the window back to size. Drag empty sidebar space to move it.
+Dark feature list: Legit, Rage, Visuals, Misc, Skins, Config. Tabs, switches, profiles, and the window size ease instead of snapping. Yellow makes the window small, green makes it large, red closes it. The three buttons sit on the right.
 
 Switches only change this window.
 
