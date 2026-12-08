@@ -82,6 +82,13 @@ static ImU32 LerpU32(ImU32 a, ImU32 b, float t)
     return IM_COL32(r, g, bl, al);
 }
 
+static ImU32 U32(const ImVec4& c, float a = 1.f)
+{
+    ImVec4 v = c;
+    v.w *= a;
+    return ImGui::ColorConvertFloat4ToU32(v);
+}
+
 bool CreateDeviceD3D(HWND hWnd);
 void CleanupDeviceD3D();
 void CreateRenderTarget();
@@ -165,12 +172,12 @@ struct UI
 
 static UI g;
 
-static const ImVec4 kBg(0.00f, 0.00f, 0.00f, 1.f);
-static const ImVec4 kSide(0.09f, 0.09f, 0.09f, 1.f);
-static const ImVec4 kCard(0.09f, 0.09f, 0.09f, 1.f);
-static const ImVec4 kText(1.00f, 1.00f, 1.00f, 1.f);
-static const ImVec4 kMuted(0.62f, 0.62f, 0.62f, 1.f);
-static const ImVec4 kGreen(1.00f, 1.00f, 1.00f, 1.f);
+static ImVec4 kBg(0.00f, 0.00f, 0.00f, 1.f);
+static ImVec4 kSide(0.09f, 0.09f, 0.09f, 1.f);
+static ImVec4 kCard(0.09f, 0.09f, 0.09f, 1.f);
+static ImVec4 kText(1.00f, 1.00f, 1.00f, 1.f);
+static ImVec4 kMuted(0.62f, 0.62f, 0.62f, 1.f);
+static ImVec4 kGreen(1.00f, 1.00f, 1.00f, 1.f);
 static const ImVec4 kLine(1.f, 1.f, 1.f, 0.10f);
 
 static void ApplyStyle()
@@ -201,8 +208,8 @@ static void ApplyStyle()
     c[ImGuiCol_FrameBgHovered] = ImVec4(kGreen.x, kGreen.y, kGreen.z, 0.18f);
     c[ImGuiCol_FrameBgActive] = ImVec4(kGreen.x, kGreen.y, kGreen.z, 0.28f);
     c[ImGuiCol_CheckMark] = kGreen;
-    c[ImGuiCol_SliderGrab] = ImVec4(1.f, 1.f, 1.f, 1.f);
-    c[ImGuiCol_SliderGrabActive] = ImVec4(1.f, 1.f, 1.f, 1.f);
+    c[ImGuiCol_SliderGrab] = kGreen;
+    c[ImGuiCol_SliderGrabActive] = kGreen;
     c[ImGuiCol_Button] = ImVec4(1, 1, 1, 0.06f);
     c[ImGuiCol_ButtonHovered] = ImVec4(kGreen.x, kGreen.y, kGreen.z, 0.20f);
     c[ImGuiCol_ButtonActive] = kGreen;
@@ -258,10 +265,68 @@ static void TickWindow()
 static bool g_full = false;
 static RECT g_before_full = {};
 
-static void MinimizeToTaskbar()
+static bool g_min_anim = false;
+static float g_mx = 0.f, g_my = 0.f, g_mw = 0.f, g_mh = 0.f;
+static float g_mtx = 0.f, g_mty = 0.f, g_mtw = 0.f, g_mth = 0.f;
+static RECT g_min_restore = {};
+
+static void BeginMinimizeAnim()
 {
+    if (g_min_anim)
+        return;
     g_sizing = false;
-    ::ShowWindow(g_hwnd, SW_MINIMIZE);
+    RECT wr;
+    ::GetWindowRect(g_hwnd, &wr);
+    g_min_restore = g_full ? g_before_full : wr;
+    g_full = false;
+    g_mx = (float)wr.left;
+    g_my = (float)wr.top;
+    g_mw = (float)(wr.right - wr.left);
+    g_mh = (float)(wr.bottom - wr.top);
+
+    HMONITOR mon = ::MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    int bottom = ::GetSystemMetrics(SM_CYSCREEN);
+    int cx = (wr.left + wr.right) / 2;
+    if (::GetMonitorInfoW(mon, &mi))
+    {
+        bottom = mi.rcMonitor.bottom;
+        cx = (mi.rcMonitor.left + mi.rcMonitor.right) / 2;
+    }
+    g_mtw = 96.f;
+    g_mth = 28.f;
+    g_mtx = (float)cx - g_mtw * 0.5f;
+    g_mty = (float)bottom - 18.f;
+    g_min_anim = true;
+}
+
+static void TickMinimize()
+{
+    if (!g_min_anim)
+        return;
+    g_mx = Damp(g_mx, g_mtx, 11.f);
+    g_my = Damp(g_my, g_mty, 11.f);
+    g_mw = Damp(g_mw, g_mtw, 12.f);
+    g_mh = Damp(g_mh, g_mth, 12.f);
+    int x = (int)(g_mx + 0.5f);
+    int y = (int)(g_my + 0.5f);
+    int w = (int)(g_mw + 0.5f);
+    int h = (int)(g_mh + 0.5f);
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    ::SetWindowPos(g_hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (fabsf(g_mw - g_mtw) < 2.f && fabsf(g_mh - g_mth) < 2.f && fabsf(g_my - g_mty) < 3.f)
+    {
+        g_min_anim = false;
+        int rw = g_min_restore.right - g_min_restore.left;
+        int rh = g_min_restore.bottom - g_min_restore.top;
+        if (rw < 200) rw = (int)(720 * g_dpi);
+        if (rh < 200) rh = (int)(460 * g_dpi);
+        ::ShowWindow(g_hwnd, SW_HIDE);
+        ::SetWindowPos(g_hwnd, nullptr, g_min_restore.left, g_min_restore.top, rw, rh, SWP_NOZORDER | SWP_NOACTIVATE);
+        ::ShowWindow(g_hwnd, SW_MINIMIZE);
+    }
 }
 
 static void ToggleFullscreen()
@@ -307,7 +372,7 @@ static void TitleBar()
     ImGui::SetCursorPosY(14);
     ImGui::TextColored(kMuted, "display only");
 
-    // Right side: red close, yellow small, green big.
+    // Right side: green, yellow, red.
     const float r = 7.f;
     const float cy = wp.y + bar * 0.5f;
     const float x0 = wp.x + ws.x - 28.f;
@@ -317,11 +382,11 @@ static void TitleBar()
         ImVec2(x0, cy)
     };
     const ImU32 cols[3] = {
-        IM_COL32(255, 95, 87, 255),
+        IM_COL32(40, 200, 64, 255),
         IM_COL32(254, 188, 46, 255),
-        IM_COL32(40, 200, 64, 255)
+        IM_COL32(255, 95, 87, 255)
     };
-    const char* tips[3] = { "Close", "Taskbar", "Full screen" };
+    const char* tips[3] = { "Full screen", "Taskbar", "Close" };
 
     for (int i = 0; i < 3; ++i)
     {
@@ -341,9 +406,9 @@ static void TitleBar()
             ImGui::SetTooltip("%s", tips[i]);
         if (ImGui::IsItemClicked())
         {
-            if (i == 0) ::PostQuitMessage(0);
-            else if (i == 1) MinimizeToTaskbar();
-            else ToggleFullscreen();
+            if (i == 0) ToggleFullscreen();
+            else if (i == 1) BeginMinimizeAnim();
+            else ::PostQuitMessage(0);
         }
         ImGui::PopID();
     }
@@ -406,7 +471,7 @@ static void Check(const char* label, bool* v)
     const float tw = 36.f, th = 20.f;
     ImVec2 tp(p.x + w - tw - 2.f, p.y + (h - th) * 0.5f);
     ImU32 off = IM_COL32(42, 42, 42, 255);
-    ImU32 on = IM_COL32(255, 255, 255, 255);
+    ImU32 on = U32(kGreen);
     dl->AddRectFilled(tp, ImVec2(tp.x + tw, tp.y + th), LerpU32(off, on, *t), th * 0.5f);
     float kx = tp.x + 3.f + *t * (tw - th);
     dl->AddCircleFilled(ImVec2(kx + 7.f, tp.y + th * 0.5f), 7.f, LerpU32(IM_COL32(190, 190, 190, 255), IM_COL32(0, 0, 0, 255), *t));
@@ -521,37 +586,253 @@ static void PageSkins()
     ImGui::TextColored(kMuted, "Pickers only. Nothing is applied.");
 }
 
+struct Profile
+{
+    char name[32];
+    UI state;
+    ImVec4 bg, card, text, accent;
+};
+
+static Profile g_profiles[12];
+static int g_profile_count = 0;
+static char g_new_name[32] = "";
+
+static void CaptureColors(Profile* p)
+{
+    p->bg = kBg;
+    p->card = kCard;
+    p->text = kText;
+    p->accent = kGreen;
+}
+
+static void ApplyColors(const Profile* p)
+{
+    kBg = p->bg;
+    kCard = p->card;
+    kText = p->text;
+    kGreen = p->accent;
+    kBg.w = kCard.w = kText.w = kGreen.w = 1.f;
+}
+
+static void CaptureProfile(Profile* p)
+{
+    p->state = g;
+    CaptureColors(p);
+}
+
+static void ApplyProfile(int index)
+{
+    if (index < 0 || index >= g_profile_count)
+        return;
+    int tab = g.tab;
+    g = g_profiles[index].state;
+    g.tab = tab;
+    g.config = index;
+    ApplyColors(&g_profiles[index]);
+}
+
+static void VisualsPreset(UI* s)
+{
+    s->box = s->corner = s->name = s->health = s->armor = s->weapon = s->ammo = true;
+    s->skeleton = s->snap = s->glow = s->chams = s->radar = true;
+    s->bomb = s->dropped = s->grenades = s->night = true;
+}
+
+static void ConfigPath(char* out, int n)
+{
+    ::GetModuleFileNameA(nullptr, out, n);
+    char* slash = std::strrchr(out, '\\');
+    if (!slash)
+        slash = std::strrchr(out, '/');
+    if (slash)
+        std::strcpy(slash + 1, "northline.cfgs");
+    else
+        std::strcpy(out, "northline.cfgs");
+}
+
+static void WriteProfile(FILE* f, const Profile& p)
+{
+    const UI& u = p.state;
+    std::fprintf(f, "%s\n", p.name);
+    std::fprintf(f,
+        "%d %d %d %.4f %.4f %d %d %.4f %.4f %d %.4f %d %d %d %d %d %.4f %.4f "
+        "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %.4f "
+        "%d %d %d %d %d %d %d %.4f %.4f %d %d %d %d %d %.4f "
+        "%.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n",
+        u.tab, (int)u.legit, u.legit_bone, u.legit_fov, u.legit_smooth, (int)u.rcs, (int)u.trigger, u.rcs_x, u.rcs_y, (int)u.rage, u.trigger_delay,
+        (int)u.autofire, (int)u.silent, (int)u.autostop, (int)u.body_aim, (int)u.box, u.hitchance, u.mindmg,
+        (int)u.corner, (int)u.name, (int)u.health, (int)u.armor, (int)u.weapon, (int)u.ammo, (int)u.skeleton, (int)u.snap,
+        (int)u.glow, (int)u.chams, (int)u.radar, (int)u.bomb, (int)u.dropped, (int)u.grenades, (int)u.night, u.view_fov,
+        (int)u.bhop, (int)u.strafe, (int)u.faststop, (int)u.noflash, (int)u.nosmoke, (int)u.third, (int)u.hitmarker, u.third_dist, u.viewmodel,
+        u.hitsound, u.knife, u.glove, u.agent, u.seed, u.wear,
+        p.bg.x, p.bg.y, p.bg.z, p.card.x, p.card.y, p.card.z, p.text.x, p.text.y, p.text.z, p.accent.x, p.accent.y, p.accent.z);
+    std::fprintf(f, "%s\n", u.clantag[0] ? u.clantag : "-");
+}
+
+static bool ReadProfile(FILE* f, Profile* p)
+{
+    char line[1024];
+    if (!std::fgets(line, sizeof(line), f))
+        return false;
+    line[std::strcspn(line, "\r\n")] = 0;
+    std::snprintf(p->name, sizeof(p->name), "%s", line[0] ? line : "Config");
+    if (!std::fgets(line, sizeof(line), f))
+        return false;
+    UI& u = p->state;
+    int legit = 0, bone = 0, rcs = 0, trigger = 0, rage = 0, autofire = 0, silent = 0, autostop = 0, body = 0;
+    int box = 0, corner = 0, name = 0, health = 0, armor = 0, weapon = 0, ammo = 0, skeleton = 0, snap = 0;
+    int glow = 0, chams = 0, radar = 0, bomb = 0, dropped = 0, grenades = 0, night = 0;
+    int bhop = 0, strafe = 0, faststop = 0, noflash = 0, nosmoke = 0, third = 0, hitmarker = 0;
+    int tab = 0;
+    if (std::sscanf(line,
+        "%d %d %d %f %f %d %d %f %f %d %f %d %d %d %d %d %f %f "
+        "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %f "
+        "%d %d %d %d %d %d %d %f %f %d %d %d %d %d %f "
+        "%f %f %f %f %f %f %f %f %f %f %f %f",
+        &tab, &legit, &bone, &u.legit_fov, &u.legit_smooth, &rcs, &trigger, &u.rcs_x, &u.rcs_y, &rage, &u.trigger_delay,
+        &autofire, &silent, &autostop, &body, &box, &u.hitchance, &u.mindmg,
+        &corner, &name, &health, &armor, &weapon, &ammo, &skeleton, &snap,
+        &glow, &chams, &radar, &bomb, &dropped, &grenades, &night, &u.view_fov,
+        &bhop, &strafe, &faststop, &noflash, &nosmoke, &third, &hitmarker, &u.third_dist, &u.viewmodel,
+        &u.hitsound, &u.knife, &u.glove, &u.agent, &u.seed, &u.wear,
+        &p->bg.x, &p->bg.y, &p->bg.z, &p->card.x, &p->card.y, &p->card.z, &p->text.x, &p->text.y, &p->text.z, &p->accent.x, &p->accent.y, &p->accent.z) < 61)
+        return false;
+    u.tab = tab;
+    u.legit = legit; u.legit_bone = bone; u.rcs = rcs; u.trigger = trigger; u.rage = rage;
+    u.autofire = autofire; u.silent = silent; u.autostop = autostop; u.body_aim = body; u.box = box;
+    u.corner = corner; u.name = name; u.health = health; u.armor = armor; u.weapon = weapon; u.ammo = ammo;
+    u.skeleton = skeleton; u.snap = snap; u.glow = glow; u.chams = chams; u.radar = radar; u.bomb = bomb;
+    u.dropped = dropped; u.grenades = grenades; u.night = night;
+    u.bhop = bhop; u.strafe = strafe; u.faststop = faststop; u.noflash = noflash; u.nosmoke = nosmoke;
+    u.third = third; u.hitmarker = hitmarker;
+    p->bg.w = p->card.w = p->text.w = p->accent.w = 1.f;
+    if (!std::fgets(line, sizeof(line), f))
+        return false;
+    line[std::strcspn(line, "\r\n")] = 0;
+    std::snprintf(u.clantag, sizeof(u.clantag), "%s", std::strcmp(line, "-") == 0 ? "" : line);
+    return true;
+}
+
+static void SaveProfiles()
+{
+    char path[MAX_PATH];
+    ConfigPath(path, MAX_PATH);
+    FILE* f = std::fopen(path, "w");
+    if (!f)
+        return;
+    std::fprintf(f, "NL2 %d\n", g_profile_count);
+    for (int i = 0; i < g_profile_count; ++i)
+        WriteProfile(f, g_profiles[i]);
+    std::fclose(f);
+}
+
+static void SeedProfiles()
+{
+    g_profile_count = 2;
+    std::snprintf(g_profiles[0].name, 32, "Default");
+    CaptureProfile(&g_profiles[0]);
+    g_profiles[1] = g_profiles[0];
+    std::snprintf(g_profiles[1].name, 32, "Visuals");
+    VisualsPreset(&g_profiles[1].state);
+    g.config = 0;
+}
+
+static void LoadProfiles()
+{
+    SeedProfiles();
+    char path[MAX_PATH];
+    ConfigPath(path, MAX_PATH);
+    FILE* f = std::fopen(path, "r");
+    if (!f)
+        return;
+    char head[64];
+    int count = 0;
+    if (!std::fgets(head, sizeof(head), f) || std::sscanf(head, "NL2 %d", &count) != 1 || count < 1 || count > 12)
+    {
+        std::fclose(f);
+        return;
+    }
+    Profile temp[12];
+    int got = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        if (!ReadProfile(f, &temp[i]))
+            break;
+        ++got;
+    }
+    std::fclose(f);
+    if (got < 1)
+        return;
+    for (int i = 0; i < got; ++i)
+        g_profiles[i] = temp[i];
+    g_profile_count = got;
+    ApplyProfile(0);
+}
+
 static void PageConfig()
 {
-    const char* names[] = { "Default", "Legit", "Visuals", "Misc" };
     Section("PROFILES");
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < g_profile_count; ++i)
     {
         ImGui::PushID(i);
         ImVec2 p = ImGui::GetCursorScreenPos();
         float w = ImGui::GetContentRegionAvail().x;
         bool hit = ImGui::InvisibleButton("##cfg", ImVec2(w, 30.f));
         if (hit)
-            g.config = i;
+            ApplyProfile(i);
         float* t = Anim(ImGui::GetItemID(), g.config == i ? 1.f : 0.f);
         *t = Damp(*t, g.config == i ? 1.f : 0.f, 14.f);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         if (*t > 0.01f)
-            dl->AddRectFilled(p, ImVec2(p.x + w, p.y + 30.f), IM_COL32(255, 255, 255, (int)(28 * *t)), 5.f);
-        dl->AddText(ImVec2(p.x + 10.f, p.y + 6.f), LerpU32(IM_COL32(170, 170, 170, 255), IM_COL32(255, 255, 255, 255), *t), names[i]);
+            dl->AddRectFilled(p, ImVec2(p.x + w, p.y + 30.f), U32(kGreen, 0.16f * *t), 5.f);
+        dl->AddText(ImVec2(p.x + 10.f, p.y + 6.f), LerpU32(IM_COL32(170, 170, 170, 255), U32(kText), *t), g_profiles[i].name);
         ImGui::PopID();
     }
     ImGui::Dummy(ImVec2(0, 6));
-    if (ImGui::Button("Load", ImVec2(88, 0)))
-        ImGui::OpenPopup("note");
-    ImGui::SameLine();
-    if (ImGui::Button("Save", ImVec2(88, 0)))
-        ImGui::OpenPopup("note");
-    if (ImGui::BeginPopup("note"))
+    if (ImGui::Button("Save", ImVec2(88, 0)) && g.config >= 0 && g.config < g_profile_count)
     {
-        ImGui::TextUnformatted("UI only. No file is written.");
-        ImGui::EndPopup();
+        char keep[32];
+        std::snprintf(keep, sizeof(keep), "%s", g_profiles[g.config].name);
+        CaptureProfile(&g_profiles[g.config]);
+        std::snprintf(g_profiles[g.config].name, 32, "%s", keep);
+        SaveProfiles();
     }
+    ImGui::SameLine();
+    if (ImGui::Button("Delete", ImVec2(88, 0)) && g_profile_count > 1 && g.config >= 0 && g.config < g_profile_count)
+    {
+        for (int i = g.config; i < g_profile_count - 1; ++i)
+            g_profiles[i] = g_profiles[i + 1];
+        --g_profile_count;
+        if (g.config >= g_profile_count)
+            g.config = g_profile_count - 1;
+        ApplyProfile(g.config);
+        SaveProfiles();
+    }
+    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::SetNextItemWidth(-88.f);
+    ImGui::InputTextWithHint("##new", "New config name", g_new_name, sizeof(g_new_name));
+    ImGui::SameLine();
+    if (ImGui::Button("Create", ImVec2(80, 0)) && g_new_name[0] && g_profile_count < 12)
+    {
+        int slot = g_profile_count++;
+        std::snprintf(g_profiles[slot].name, 32, "%s", g_new_name);
+        CaptureProfile(&g_profiles[slot]);
+        g.config = slot;
+        g_new_name[0] = 0;
+        SaveProfiles();
+    }
+    ImGui::TextColored(kMuted, "Click a config to load it. Visuals turns every ESP row on.");
+
+    Section("COLORS");
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::ColorEdit3("Background", &kBg.x);
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::ColorEdit3("Panels", &kCard.x);
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::ColorEdit3("Text", &kText.x);
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::ColorEdit3("Accent", &kGreen.x);
+    ImGui::TextColored(kMuted, "Save stores these colors in the selected config.");
 }
 
 static void DrawSidebar(float height)
@@ -583,8 +864,8 @@ static void DrawSidebar(float height)
     dl->ChannelsSetCurrent(0);
     ImVec2 wp = ImGui::GetWindowPos();
     float w = ImGui::GetWindowSize().x;
-    dl->AddRectFilled(ImVec2(wp.x, ind_y), ImVec2(wp.x + w, ind_y + 34.f), IM_COL32(255, 255, 255, 18));
-    dl->AddRectFilled(ImVec2(wp.x, ind_y), ImVec2(wp.x + 2.f, ind_y + 34.f), IM_COL32(255, 255, 255, 255));
+    dl->AddRectFilled(ImVec2(wp.x, ind_y), ImVec2(wp.x + w, ind_y + 34.f), U32(kGreen, 0.14f));
+    dl->AddRectFilled(ImVec2(wp.x, ind_y), ImVec2(wp.x + 2.f, ind_y + 34.f), U32(kGreen));
     dl->ChannelsMerge();
 
     ImGui::EndChild();
@@ -681,6 +962,7 @@ int main(int, char**)
 
     ImGui_ImplWin32_Init(g_hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
+    LoadProfiles();
 
     bool done = false;
     while (!done)
@@ -697,6 +979,7 @@ int main(int, char**)
             break;
 
         TickWindow();
+        TickMinimize();
 
         if (g_SwapChainOccluded && g_pSwapChain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED)
         {
@@ -735,7 +1018,7 @@ int main(int, char**)
         ImGui::SetCursorPos(ImVec2(gap, top));
         DrawSidebar(body_h);
         ImGui::SameLine(0.f, gap);
-        float page_w = ImGui::GetContentRegionAvail().x - gap;
+        float page_w = ImGui::GetContentRegionAvail().x - 4.f;
         if (page_w < 40.f) page_w = 40.f;
         DrawPage(page_w, body_h);
         ImGui::End();
