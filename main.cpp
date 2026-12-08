@@ -12,6 +12,8 @@
 #include <cstdio>
 #include <cstring>
 #include <cmath>
+#include <ctime>
+#include <cstdlib>
 
 #pragma comment(linker, "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
 #pragma comment(lib, "d3d11.lib")
@@ -909,6 +911,363 @@ static void DrawPage(float width, float height)
     ImGui::PopStyleVar();
 }
 
+enum Front { Front_Login, Front_Desk, Front_Time, Front_Inject, Front_Menu };
+static Front g_front = Front_Login;
+
+struct AccessKey
+{
+    char code[32];
+    char tag[32];
+    char plan[8];
+    long long activated;
+    long long expires;
+    int revoked;
+};
+
+static AccessKey g_keys[24];
+static int g_key_count = 0;
+static int g_session = -1;
+static char g_key_input[80] = "";
+static char g_key_tag[32] = "";
+static int g_key_plan = 1;
+static char g_key_msg[96] = "";
+static char g_made[48] = "";
+static float g_inject = 0.f;
+
+static const char* kPlanIds[] = { "1", "7", "30", "90", "life" };
+static const char* kPlanNames[] = { "1 day", "7 days", "30 days", "90 days", "Lifetime" };
+
+static void AccessPath(char* out, int n)
+{
+    ::GetModuleFileNameA(nullptr, out, n);
+    char* slash = std::strrchr(out, '\\');
+    if (!slash) slash = std::strrchr(out, '/');
+    if (slash) std::strcpy(slash + 1, "northline.keys");
+    else std::strcpy(out, "northline.keys");
+}
+
+static void OnlyLetters(char* dst, int n, const char* src)
+{
+    int j = 0;
+    for (int i = 0; src[i] && j < n - 1; ++i)
+    {
+        char c = src[i];
+        if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+        if (c >= 'A' && c <= 'Z') dst[j++] = c;
+    }
+    dst[j] = 0;
+}
+
+static void PrettyKey(const char* code, char* out, int n)
+{
+    int j = 0;
+    for (int i = 0; code[i] && j < n - 1; ++i)
+    {
+        if (i && (i % 4) == 0 && j < n - 1) out[j++] = '-';
+        out[j++] = code[i];
+    }
+    out[j] = 0;
+}
+
+static const char* PlanName(const char* plan)
+{
+    for (int i = 0; i < 5; ++i)
+        if (std::strcmp(plan, kPlanIds[i]) == 0) return kPlanNames[i];
+    return plan;
+}
+
+static void RemainText(const AccessKey& k, char* out, int n)
+{
+    if (std::strcmp(k.plan, "life") == 0 || k.expires <= 0)
+    {
+        std::snprintf(out, n, "Lifetime");
+        return;
+    }
+    long long left = k.expires - (long long)std::time(nullptr);
+    if (left <= 0)
+    {
+        std::snprintf(out, n, "Expired");
+        return;
+    }
+    long long hours = (left + 3599) / 3600;
+    if (hours >= 48) std::snprintf(out, n, "%lld days left", (left + 86399) / 86400);
+    else if (hours >= 24) std::snprintf(out, n, "1 day left");
+    else if (hours >= 2) std::snprintf(out, n, "%lld hours left", hours);
+    else std::snprintf(out, n, "%lld min left", (left + 59) / 60);
+}
+
+static void SaveAccess()
+{
+    char path[MAX_PATH];
+    AccessPath(path, MAX_PATH);
+    FILE* f = std::fopen(path, "w");
+    if (!f) return;
+    std::fprintf(f, "NK1 %d\n", g_key_count);
+    for (int i = 0; i < g_key_count; ++i)
+    {
+        const AccessKey& k = g_keys[i];
+        std::fprintf(f, "%s %s %lld %lld %d %s\n",
+            k.code, k.plan, k.activated, k.expires, k.revoked, k.tag[0] ? k.tag : "-");
+    }
+    std::fclose(f);
+}
+
+static void LoadAccess()
+{
+    g_key_count = 0;
+    char path[MAX_PATH];
+    AccessPath(path, MAX_PATH);
+    FILE* f = std::fopen(path, "r");
+    if (!f) return;
+    char line[256];
+    int count = 0;
+    if (!std::fgets(line, sizeof(line), f) || std::sscanf(line, "NK1 %d", &count) != 1)
+    {
+        std::fclose(f);
+        return;
+    }
+    if (count > 24) count = 24;
+    for (int i = 0; i < count; ++i)
+    {
+        if (!std::fgets(line, sizeof(line), f)) break;
+        AccessKey k = {};
+        char tag[32] = "-";
+        if (std::sscanf(line, "%31s %7s %lld %lld %d %31s",
+            k.code, k.plan, &k.activated, &k.expires, &k.revoked, tag) < 5)
+            continue;
+        std::snprintf(k.tag, sizeof(k.tag), "%s", std::strcmp(tag, "-") == 0 ? "" : tag);
+        g_keys[g_key_count++] = k;
+    }
+    std::fclose(f);
+}
+
+static void MakeCode(char* out)
+{
+    static const char* letters = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+    std::srand((unsigned)std::time(nullptr) ^ (unsigned)::GetTickCount());
+    for (int i = 0; i < 28; ++i)
+        out[i] = letters[std::rand() % 24];
+    out[28] = 0;
+}
+
+static void CreateAccess()
+{
+    if (g_key_count >= 24)
+    {
+        std::snprintf(g_key_msg, sizeof(g_key_msg), "Key list is full");
+        return;
+    }
+    AccessKey& k = g_keys[g_key_count];
+    std::memset(&k, 0, sizeof(k));
+    MakeCode(k.code);
+    std::snprintf(k.plan, sizeof(k.plan), "%s", kPlanIds[g_key_plan]);
+    std::snprintf(k.tag, sizeof(k.tag), "%s", g_key_tag);
+    g_key_count++;
+    PrettyKey(k.code, g_made, sizeof(g_made));
+    std::snprintf(g_key_msg, sizeof(g_key_msg), "Created");
+    g_key_tag[0] = 0;
+    SaveAccess();
+}
+
+static bool LoginAccess()
+{
+    char typed[32];
+    OnlyLetters(typed, sizeof(typed), g_key_input);
+    if (std::strlen(typed) < 24 || std::strlen(typed) > 30)
+    {
+        std::snprintf(g_key_msg, sizeof(g_key_msg), "Key should be 24 to 30 letters");
+        return false;
+    }
+    for (int i = 0; i < g_key_count; ++i)
+    {
+        if (std::strcmp(g_keys[i].code, typed) != 0) continue;
+        if (g_keys[i].revoked)
+        {
+            std::snprintf(g_key_msg, sizeof(g_key_msg), "This key was revoked");
+            return false;
+        }
+        if (g_keys[i].activated == 0)
+        {
+            g_keys[i].activated = (long long)std::time(nullptr);
+            if (std::strcmp(g_keys[i].plan, "life") == 0) g_keys[i].expires = 0;
+            else
+            {
+                int days = std::atoi(g_keys[i].plan);
+                if (days < 1) days = 1;
+                g_keys[i].expires = g_keys[i].activated + (long long)days * 86400;
+            }
+            SaveAccess();
+        }
+        if (g_keys[i].expires > 0 && g_keys[i].expires <= (long long)std::time(nullptr))
+        {
+            std::snprintf(g_key_msg, sizeof(g_key_msg), "This key has expired");
+            return false;
+        }
+        g_session = i;
+        g_key_msg[0] = 0;
+        return true;
+    }
+    std::snprintf(g_key_msg, sizeof(g_key_msg), "That key does not exist");
+    return false;
+}
+
+static void BeginCard(const char* id, float w, float h)
+{
+    ImVec2 avail = ImGui::GetContentRegionAvail();
+    float x = (avail.x - w) * 0.5f;
+    float y = (avail.y - h) * 0.42f;
+    if (x < 8.f) x = 8.f;
+    if (y < 8.f) y = 8.f;
+    ImGui::SetCursorPosX(x);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + y);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22, 20));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kCard);
+    ImGui::BeginChild(id, ImVec2(w, h), ImGuiChildFlags_None, ImGuiWindowFlags_AlwaysUseWindowPadding);
+}
+
+static void EndCard()
+{
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+}
+
+static void DrawLogin()
+{
+    BeginCard("##login", 420.f, 280.f);
+    if (g_bold) ImGui::PushFont(g_bold);
+    ImGui::TextUnformatted("Enter your key");
+    if (g_bold) ImGui::PopFont();
+    ImGui::TextColored(kMuted, "28 letters. The clock starts the first time it is used.");
+    ImGui::Dummy(ImVec2(0, 10));
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::InputText("##key", g_key_input, sizeof(g_key_input));
+    if (g_key_msg[0]) ImGui::TextWrapped("%s", g_key_msg);
+    ImGui::Dummy(ImVec2(0, 8));
+    if (ImGui::Button("Continue", ImVec2(-1.f, 32.f)))
+    {
+        if (LoginAccess()) g_front = Front_Time;
+    }
+    if (ImGui::Button("Keys", ImVec2(-1.f, 28.f)))
+    {
+        g_key_msg[0] = 0;
+        g_front = Front_Desk;
+    }
+    EndCard();
+}
+
+static void DrawDesk()
+{
+    BeginCard("##desk", 460.f, 420.f);
+    if (g_bold) ImGui::PushFont(g_bold);
+    ImGui::TextUnformatted("Keys");
+    if (g_bold) ImGui::PopFont();
+    ImGui::TextColored(kMuted, "Create a key, then use it on the login screen.");
+    ImGui::Dummy(ImVec2(0, 6));
+    for (int i = 0; i < 5; ++i)
+    {
+        if (i) ImGui::SameLine();
+        if (ImGui::Button(kPlanNames[i], ImVec2(0, 0))) g_key_plan = i;
+    }
+    ImGui::TextColored(kMuted, "Selected: %s", kPlanNames[g_key_plan]);
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::InputTextWithHint("##tag", "Tag", g_key_tag, sizeof(g_key_tag));
+    if (ImGui::Button("Create key", ImVec2(140, 30))) CreateAccess();
+    ImGui::SameLine();
+    if (ImGui::Button("Back", ImVec2(80, 30))) g_front = Front_Login;
+    if (g_made[0]) ImGui::TextWrapped("%s", g_made);
+    if (g_key_msg[0]) ImGui::TextColored(kMuted, "%s", g_key_msg);
+    ImGui::Dummy(ImVec2(0, 6));
+    ImGui::BeginChild("##keylist", ImVec2(0, 0));
+    for (int i = 0; i < g_key_count; ++i)
+    {
+        char pretty[48];
+        PrettyKey(g_keys[i].code, pretty, sizeof(pretty));
+        ImGui::PushID(i);
+        ImGui::TextWrapped("%s", pretty);
+        ImGui::TextColored(kMuted, "%s%s%s", PlanName(g_keys[i].plan),
+            g_keys[i].tag[0] ? "  " : "", g_keys[i].tag);
+        if (!g_keys[i].revoked && ImGui::SmallButton("Revoke"))
+        {
+            g_keys[i].revoked = 1;
+            SaveAccess();
+        }
+        ImGui::Separator();
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+    EndCard();
+}
+
+static void DrawTimeLeft()
+{
+    BeginCard("##time", 420.f, 240.f);
+    char left[64] = "Lifetime";
+    if (g_session >= 0) RemainText(g_keys[g_session], left, sizeof(left));
+    ImGui::TextColored(kMuted, "KEY ACCEPTED");
+    if (g_bold) ImGui::PushFont(g_bold);
+    ImGui::SetWindowFontScale(1.8f);
+    ImGui::TextUnformatted(left);
+    ImGui::SetWindowFontScale(1.f);
+    if (g_bold) ImGui::PopFont();
+    if (g_session >= 0)
+        ImGui::TextColored(kMuted, "%s", PlanName(g_keys[g_session].plan));
+    ImGui::Dummy(ImVec2(0, 12));
+    if (ImGui::Button("Open", ImVec2(-1.f, 32.f)))
+    {
+        g_inject = 0.f;
+        g_front = Front_Inject;
+    }
+    EndCard();
+}
+
+static void DrawInject()
+{
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt > 0.05f) dt = 0.05f;
+    g_inject += dt / 4.6f;
+    if (g_inject >= 1.f)
+    {
+        g_inject = 1.f;
+        g_front = Front_Menu;
+    }
+    int pct = (int)(g_inject * 100.f);
+    if (pct > 100) pct = 100;
+
+    BeginCard("##inject", 440.f, 180.f);
+    if (g_bold) ImGui::PushFont(g_bold);
+    ImGui::TextUnformatted("Injection");
+    if (g_bold) ImGui::PopFont();
+    ImGui::SameLine();
+    float t = (float)ImGui::GetTime();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    for (int i = 0; i < 4; ++i)
+    {
+        float a = 0.25f + 0.75f * (0.5f + 0.5f * sinf(t * 5.f - i * 0.6f));
+        dl->AddCircleFilled(ImVec2(p.x + 8.f + i * 12.f, p.y + 8.f), 2.4f, IM_COL32(255, 255, 255, (int)(255 * a)));
+    }
+    ImGui::Dummy(ImVec2(56, 16));
+    ImGui::TextColored(kMuted, "Display only. Nothing is attached to another program.");
+    ImGui::Dummy(ImVec2(0, 14));
+    ImVec2 bar = ImGui::GetCursorScreenPos();
+    float bw = ImGui::GetContentRegionAvail().x;
+    dl->AddRectFilled(bar, ImVec2(bar.x + bw, bar.y + 6.f), IM_COL32(40, 40, 40, 255), 3.f);
+    dl->AddRectFilled(bar, ImVec2(bar.x + bw * g_inject, bar.y + 6.f), IM_COL32(244, 244, 244, 255), 3.f);
+    ImGui::Dummy(ImVec2(bw, 10));
+    ImGui::Text("%d%%", pct);
+    EndCard();
+}
+
+static void DrawFront()
+{
+    if (g_front == Front_Login) DrawLogin();
+    else if (g_front == Front_Desk) DrawDesk();
+    else if (g_front == Front_Time) DrawTimeLeft();
+    else if (g_front == Front_Inject) DrawInject();
+}
+
 int main(int, char**)
 {
     ImGui_ImplWin32_EnableDpiAwareness();
@@ -964,6 +1323,7 @@ int main(int, char**)
     ImGui_ImplWin32_Init(g_hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
     LoadProfiles();
+    LoadAccess();
 
     bool done = false;
     while (!done)
@@ -1012,6 +1372,12 @@ int main(int, char**)
             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus |
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         TitleBar();
+        if (g_front != Front_Menu)
+        {
+            DrawFront();
+        }
+        else
+        {
         const float gap = 15.f;
         const float top = 42.f + gap;
         float body_h = io.DisplaySize.y - top - gap;
@@ -1022,6 +1388,7 @@ int main(int, char**)
         float page_w = ImGui::GetContentRegionAvail().x - 4.f;
         if (page_w < 40.f) page_w = 40.f;
         DrawPage(page_w, body_h);
+        }
         ImGui::End();
         ImGui::PopStyleColor();
         ImGui::PopStyleVar();
