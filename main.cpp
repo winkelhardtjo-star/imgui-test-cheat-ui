@@ -1,3 +1,4 @@
+#define _CRT_SECURE_NO_WARNINGS
 // NORTHLINE
 // One window. Display-only CS-style feature list. Nothing here talks to a game.
 
