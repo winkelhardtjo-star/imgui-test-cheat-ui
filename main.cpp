@@ -1,11 +1,13 @@
-// NORTHLINE — standalone visual test menu.
-// Looks like a modern in-game panel. Nothing here talks to a game.
-// Win32 + DirectX 11. Needs current Dear ImGui (1.91+) and the Windows SDK.
+// NORTHLINE
+// One window. The menu is the window, not a panel inside another window.
+// Standalone .exe. Controls stay on this window only.
 
 #include "imgui.h"
 #include "imgui_impl_win32.h"
 #include "imgui_impl_dx11.h"
+
 #include <d3d11.h>
+#include <dwmapi.h>
 #include <tchar.h>
 #include <cstdio>
 #include <cstring>
@@ -14,6 +16,20 @@
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "dwmapi.lib")
+
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+#ifndef DWMWA_CAPTION_COLOR
+#define DWMWA_CAPTION_COLOR 35
+#endif
+#ifndef DWMWCP_ROUND
+#define DWMWCP_ROUND 2
+#endif
 
 static ID3D11Device*           g_pd3dDevice = nullptr;
 static ID3D11DeviceContext*    g_pd3dDeviceContext = nullptr;
@@ -21,6 +37,7 @@ static IDXGISwapChain*         g_pSwapChain = nullptr;
 static bool                    g_SwapChainOccluded = false;
 static UINT                    g_ResizeWidth = 0, g_ResizeHeight = 0;
 static ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
+static HWND                    g_hwnd = nullptr;
 
 bool CreateDeviceD3D(HWND hWnd);
 void CleanupDeviceD3D();
@@ -29,7 +46,8 @@ void CleanupRenderTarget();
 LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 static ImFont* g_font = nullptr;
-static ImFont* g_font_bold = nullptr;
+static ImFont* g_font_sm = nullptr;
+static ImFont* g_font_title = nullptr;
 
 enum Page
 {
@@ -42,620 +60,525 @@ enum Page
     Page_COUNT
 };
 
-enum ThemeId
-{
-    Theme_Midnight = 0,
-    Theme_Winter,
-    Theme_Aurora,
-    Theme_Ember,
-    Theme_COUNT
-};
-
-struct Theme
-{
-    const char* name;
-    const char* blurb;
-    ImVec4 window;
-    ImVec4 sidebar;
-    ImVec4 card;
-    ImVec4 line;
-    ImVec4 text;
-    ImVec4 muted;
-    ImVec4 accent;
-    ImVec4 track;
-};
-
 struct State
 {
+    int page = Page_Stats;
     bool godmode = false;
-    bool one_hit = false;
     bool no_fall = true;
     float heal = 100.f;
-
-    bool inf_stamina = true;
-    float walk = 4.f;
-    float run = 3.f;
-    float crouch = 5.f;
-    float swim = 1.4f;
-    bool inf_jumps = false;
-    bool no_tumble = false;
-    bool bhop = false;
-    bool fly = false;
-
+    bool stamina = true;
+    float walk = 1.4f;
+    float run = 2.2f;
+    float crouch = 1.1f;
+    bool jumps = false;
+    bool tumble = true;
     bool boxes = true;
     bool names = true;
-    bool bars = true;
-    bool bones = false;
-    bool distance = true;
+    bool bars = false;
     bool glow = false;
-    bool fullbright = false;
-    bool crosshair = true;
     float fov = 90.f;
-
-    bool strength = true;
-    bool range = true;
-    bool no_overcharge = false;
-    float time_of_day = 18.f;
+    bool strength = false;
+    bool range = false;
     int weather = 1;
-    float fog = 0.35f;
-    float gravity = 1.f;
-
-    int page = Page_Stats;
-    int theme = Theme_Winter;
-    float density = 1.f;
-    bool show_fps = true;
-    bool open = true;
+    float day = 18.f;
+    float fog = 0.25f;
 };
 
 static State g;
-static double g_toast_until = 0.0;
-static char g_toast[96] = "";
 
-static Theme Themes[Theme_COUNT] = {
-    { "Midnight", "Blue on charcoal",
-      ImVec4(0.07f, 0.07f, 0.08f, 1.f), ImVec4(0.09f, 0.09f, 0.11f, 1.f),
-      ImVec4(0.11f, 0.11f, 0.13f, 1.f), ImVec4(1.f, 1.f, 1.f, 0.06f),
-      ImVec4(0.93f, 0.93f, 0.95f, 1.f), ImVec4(0.55f, 0.56f, 0.62f, 1.f),
-      ImVec4(0.27f, 0.52f, 1.00f, 1.f), ImVec4(1.f, 1.f, 1.f, 0.08f) },
-    { "Winter", "Ice, snow, pale blue",
-      ImVec4(0.05f, 0.07f, 0.11f, 1.f), ImVec4(0.07f, 0.10f, 0.15f, 1.f),
-      ImVec4(0.09f, 0.13f, 0.19f, 1.f), ImVec4(0.65f, 0.82f, 1.f, 0.12f),
-      ImVec4(0.93f, 0.96f, 1.00f, 1.f), ImVec4(0.58f, 0.70f, 0.82f, 1.f),
-      ImVec4(0.45f, 0.78f, 0.98f, 1.f), ImVec4(0.55f, 0.75f, 1.f, 0.12f) },
-    { "Aurora", "Green night sky",
-      ImVec4(0.04f, 0.07f, 0.07f, 1.f), ImVec4(0.06f, 0.10f, 0.09f, 1.f),
-      ImVec4(0.08f, 0.13f, 0.12f, 1.f), ImVec4(0.55f, 1.f, 0.75f, 0.10f),
-      ImVec4(0.90f, 0.97f, 0.93f, 1.f), ImVec4(0.52f, 0.70f, 0.62f, 1.f),
-      ImVec4(0.25f, 0.86f, 0.62f, 1.f), ImVec4(0.30f, 1.f, 0.70f, 0.10f) },
-    { "Ember", "Warm dark orange",
-      ImVec4(0.09f, 0.06f, 0.05f, 1.f), ImVec4(0.12f, 0.08f, 0.07f, 1.f),
-      ImVec4(0.15f, 0.10f, 0.08f, 1.f), ImVec4(1.f, 0.70f, 0.40f, 0.12f),
-      ImVec4(1.00f, 0.94f, 0.90f, 1.f), ImVec4(0.75f, 0.60f, 0.50f, 1.f),
-      ImVec4(1.00f, 0.55f, 0.28f, 1.f), ImVec4(1.f, 0.55f, 0.30f, 0.12f) },
-};
+static const ImVec4 kBg(0.110f, 0.110f, 0.118f, 1.f);       // #1C1C1E
+static const ImVec4 kSide(0.086f, 0.086f, 0.094f, 1.f);     // slightly darker
+static const ImVec4 kCard(0.173f, 0.173f, 0.180f, 1.f);     // #2C2C2E
+static const ImVec4 kText(0.96f, 0.96f, 0.97f, 1.f);
+static const ImVec4 kMuted(0.557f, 0.557f, 0.576f, 1.f);    // #8E8E93
+static const ImVec4 kBlue(0.039f, 0.518f, 1.000f, 1.f);     // #0A84FF
+static const ImVec4 kLine(1.f, 1.f, 1.f, 0.08f);
+static const ImVec4 kTrack(1.f, 1.f, 1.f, 0.10f);
 
-static void Toast(const char* text)
-{
-    std::snprintf(g_toast, sizeof(g_toast), "%s", text);
-    g_toast_until = ImGui::GetTime() + 1.8;
-}
-
-static ImU32 Col32(const ImVec4& c, float a_mul = 1.f)
+static ImU32 U32(const ImVec4& c, float a = 1.f)
 {
     ImVec4 v = c;
-    v.w *= a_mul;
+    v.w *= a;
     return ImGui::ColorConvertFloat4ToU32(v);
 }
 
-static void ApplyTheme()
+static void ApplyStyle()
 {
-    const Theme& t = Themes[g.theme];
     ImGuiStyle& s = ImGui::GetStyle();
-    ImVec4* c = s.Colors;
-    c[ImGuiCol_Text] = t.text;
-    c[ImGuiCol_TextDisabled] = t.muted;
-    c[ImGuiCol_WindowBg] = t.window;
-    c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_PopupBg] = t.card;
-    c[ImGuiCol_Border] = t.line;
-    c[ImGuiCol_FrameBg] = t.track;
-    c[ImGuiCol_FrameBgHovered] = ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.22f);
-    c[ImGuiCol_FrameBgActive] = ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.32f);
-    c[ImGuiCol_TitleBg] = t.sidebar;
-    c[ImGuiCol_TitleBgActive] = t.sidebar;
-    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_ScrollbarGrab] = ImVec4(t.muted.x, t.muted.y, t.muted.z, 0.35f);
-    c[ImGuiCol_ScrollbarGrabHovered] = t.accent;
-    c[ImGuiCol_ScrollbarGrabActive] = t.accent;
-    c[ImGuiCol_CheckMark] = t.accent;
-    c[ImGuiCol_SliderGrab] = ImVec4(0.96f, 0.97f, 0.99f, 1.f);
-    c[ImGuiCol_SliderGrabActive] = t.accent;
-    c[ImGuiCol_Button] = ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.16f);
-    c[ImGuiCol_ButtonHovered] = ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.30f);
-    c[ImGuiCol_ButtonActive] = t.accent;
-    c[ImGuiCol_Header] = ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.18f);
-    c[ImGuiCol_HeaderHovered] = ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.28f);
-    c[ImGuiCol_HeaderActive] = t.accent;
-    c[ImGuiCol_Separator] = t.line;
+    s.WindowPadding = ImVec2(0, 0);
+    s.FramePadding = ImVec2(12, 8);
+    s.ItemSpacing = ImVec2(10, 8);
+    s.WindowRounding = 0.f;
+    s.ChildRounding = 12.f;
+    s.FrameRounding = 8.f;
+    s.GrabRounding = 8.f;
+    s.PopupRounding = 12.f;
+    s.WindowBorderSize = 0.f;
+    s.ChildBorderSize = 0.f;
+    s.FrameBorderSize = 0.f;
+    s.ScrollbarSize = 10.f;
 
-    static ImVec2 base_pad(0, 0);
-    static ImVec2 base_gap(0, 0);
-    static bool captured = false;
-    if (!captured)
-    {
-        base_pad = s.FramePadding;
-        base_gap = s.ItemSpacing;
-        captured = true;
-    }
-    s.FramePadding = ImVec2(base_pad.x * g.density, base_pad.y * g.density);
-    s.ItemSpacing = ImVec2(base_gap.x, base_gap.y * g.density);
+    ImVec4* c = s.Colors;
+    c[ImGuiCol_Text] = kText;
+    c[ImGuiCol_TextDisabled] = kMuted;
+    c[ImGuiCol_WindowBg] = kBg;
+    c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_PopupBg] = kCard;
+    c[ImGuiCol_Border] = kLine;
+    c[ImGuiCol_FrameBg] = kTrack;
+    c[ImGuiCol_FrameBgHovered] = ImVec4(kBlue.x, kBlue.y, kBlue.z, 0.25f);
+    c[ImGuiCol_FrameBgActive] = ImVec4(kBlue.x, kBlue.y, kBlue.z, 0.40f);
+    c[ImGuiCol_Button] = ImVec4(kBlue.x, kBlue.y, kBlue.z, 0.16f);
+    c[ImGuiCol_ButtonHovered] = ImVec4(kBlue.x, kBlue.y, kBlue.z, 0.28f);
+    c[ImGuiCol_ButtonActive] = kBlue;
+    c[ImGuiCol_Header] = ImVec4(1, 1, 1, 0.06f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.08f);
+    c[ImGuiCol_HeaderActive] = kBlue;
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ScrollbarGrab] = ImVec4(1, 1, 1, 0.18f);
+    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(1, 1, 1, 0.28f);
+    c[ImGuiCol_SliderGrab] = ImVec4(1, 1, 1, 1);
+    c[ImGuiCol_SliderGrabActive] = kBlue;
+    c[ImGuiCol_Separator] = kLine;
 }
 
-static void DrawIcon(ImDrawList* dl, int kind, ImVec2 c, ImU32 col)
+static void Glyph(ImDrawList* dl, int kind, ImVec2 c, ImU32 col)
 {
-    const float r = 6.5f;
     if (kind == Page_Stats)
     {
-        dl->AddRectFilled(ImVec2(c.x - 6, c.y + 1), ImVec2(c.x - 3, c.y + 6), col, 1.f);
-        dl->AddRectFilled(ImVec2(c.x - 1.5f, c.y - 4), ImVec2(c.x + 1.5f, c.y + 6), col, 1.f);
-        dl->AddRectFilled(ImVec2(c.x + 3, c.y - 1), ImVec2(c.x + 6, c.y + 6), col, 1.f);
+        dl->AddRectFilled(ImVec2(c.x - 6, c.y + 1), ImVec2(c.x - 3.2f, c.y + 6), col, 1.f);
+        dl->AddRectFilled(ImVec2(c.x - 1.4f, c.y - 4), ImVec2(c.x + 1.4f, c.y + 6), col, 1.f);
+        dl->AddRectFilled(ImVec2(c.x + 3.2f, c.y - 1), ImVec2(c.x + 6, c.y + 6), col, 1.f);
     }
     else if (kind == Page_Movement)
-    {
-        dl->AddTriangleFilled(ImVec2(c.x, c.y - r), ImVec2(c.x - 5.5f, c.y + 4), ImVec2(c.x + 5.5f, c.y + 4), col);
-    }
+        dl->AddTriangleFilled(ImVec2(c.x, c.y - 6), ImVec2(c.x - 5.5f, c.y + 4.5f), ImVec2(c.x + 5.5f, c.y + 4.5f), col);
     else if (kind == Page_Vision)
     {
-        dl->AddCircle(c, r, col, 20, 1.6f);
-        dl->AddCircleFilled(c, 2.2f, col);
+        dl->AddCircle(c, 6.f, col, 20, 1.5f);
+        dl->AddCircleFilled(c, 2.f, col);
     }
     else if (kind == Page_World)
-    {
-        dl->AddQuadFilled(ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y), col);
-    }
+        dl->AddCircleFilled(c, 6.f, col);
     else if (kind == Page_Inventory)
-    {
-        dl->AddRect(ImVec2(c.x - r, c.y - 4), ImVec2(c.x + r, c.y + r), col, 2.f, 0, 1.6f);
-        dl->AddLine(ImVec2(c.x - r, c.y - 1), ImVec2(c.x + r, c.y - 1), col, 1.6f);
-    }
+        dl->AddRect(ImVec2(c.x - 6, c.y - 4.5f), ImVec2(c.x + 6, c.y + 5.5f), col, 1.5f, 0, 1.5f);
     else
     {
-        dl->AddCircle(c, r, col, 16, 1.6f);
-        dl->AddCircleFilled(c, 2.0f, col);
+        dl->AddCircle(c, 6.f, col, 18, 1.5f);
+        dl->AddCircleFilled(c, 1.7f, col);
     }
+}
+
+static void TrafficLights()
+{
+    ImGui::Dummy(ImVec2(0, 6));
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##lights", ImVec2(70, 22));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 cols[3] = {
+        IM_COL32(255, 95, 87, 255),
+        IM_COL32(254, 188, 46, 255),
+        IM_COL32(40, 200, 64, 255)
+    };
+    for (int i = 0; i < 3; ++i)
+    {
+        ImVec2 c(p.x + 8.f + i * 20.f, p.y + 11.f);
+        dl->AddCircleFilled(c, 6.5f, cols[i]);
+        if (ImGui::IsMouseHoveringRect(ImVec2(c.x - 8, c.y - 8), ImVec2(c.x + 8, c.y + 8)) && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        {
+            if (i == 0)
+                ::PostQuitMessage(0);
+            else if (i == 1)
+                ::ShowWindow(g_hwnd, SW_MINIMIZE);
+            else
+            {
+                RECT r;
+                ::GetWindowRect(g_hwnd, &r);
+                int w = 1080, h = 700;
+                int x = r.left + ((r.right - r.left) - w) / 2;
+                int y = r.top + ((r.bottom - r.top) - h) / 2;
+                ::SetWindowPos(g_hwnd, nullptr, x, y, w, h, SWP_NOZORDER);
+            }
+        }
+    }
+}
+
+static bool SidebarItem(int page, const char* label, const ImVec4& badge)
+{
+    ImGui::PushID(page);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float w = ImGui::GetContentRegionAvail().x;
+    const float h = 36.f;
+    bool clicked = ImGui::InvisibleButton("##nav", ImVec2(w, h));
+    bool on = g.page == page;
+    bool hov = ImGui::IsItemHovered();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (on)
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(10, 132, 255, 38), 8.f);
+    else if (hov)
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, 14), 8.f);
+
+    ImVec2 bmin(p.x + 8.f, p.y + 6.f);
+    ImVec2 bmax(p.x + 30.f, p.y + 30.f);
+    dl->AddRectFilled(bmin, bmax, U32(badge), 6.f);
+    Glyph(dl, page, ImVec2((bmin.x + bmax.x) * 0.5f, (bmin.y + bmax.y) * 0.5f), IM_COL32(255, 255, 255, 245));
+    dl->AddText(ImVec2(p.x + 38.f, p.y + 9.f), on ? U32(kText) : U32(ImVec4(0.82f, 0.82f, 0.84f, 1.f)), label);
+    ImGui::PopID();
+    return clicked;
 }
 
 static void DrawToggle(ImDrawList* dl, ImVec2 p, bool on)
 {
-    const Theme& t = Themes[g.theme];
-    const float w = 40.f, h = 22.f;
-    ImU32 bg = on ? Col32(t.accent) : IM_COL32(255, 255, 255, 28);
+    const float w = 42.f, h = 26.f;
+    ImU32 bg = on ? U32(kBlue) : IM_COL32(120, 120, 128, 90);
     dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), bg, h * 0.5f);
-    float x = on ? (p.x + w - h + 2.f) : (p.x + 2.f);
-    dl->AddCircleFilled(ImVec2(x + (h - 4.f) * 0.5f, p.y + h * 0.5f), (h - 6.f) * 0.5f, IM_COL32(255, 255, 255, 245));
+    float x = on ? p.x + w - h + 2.f : p.x + 2.f;
+    dl->AddCircleFilled(ImVec2(x + 11.f, p.y + h * 0.5f), 10.f, IM_COL32(255, 255, 255, 255));
 }
 
-static void RowToggle(const char* label, const char* desc, bool* v)
+static void ToggleRow(const char* label, const char* desc, bool* v)
 {
-    const Theme& t = Themes[g.theme];
     ImGui::PushID(label);
     ImVec2 p = ImGui::GetCursorScreenPos();
     float w = ImGui::GetContentRegionAvail().x;
-    float h = desc && desc[0] ? 48.f : 34.f;
-    ImGui::InvisibleButton("##row", ImVec2(w, h));
-    if (ImGui::IsItemClicked())
+    float h = (desc && desc[0]) ? 54.f : 44.f;
+    if (ImGui::InvisibleButton("##row", ImVec2(w, h)))
         *v = !*v;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (ImGui::IsItemHovered())
-        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, 12), 8.f);
-    dl->AddText(ImVec2(p.x + 8.f, p.y + (desc && desc[0] ? 6.f : 8.f)), Col32(t.text), label);
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, 10), 8.f);
+    float ty = desc && desc[0] ? p.y + 8.f : p.y + 12.f;
+    dl->AddText(ImVec2(p.x + 14.f, ty), U32(kText), label);
     if (desc && desc[0])
-        dl->AddText(ImVec2(p.x + 8.f, p.y + 26.f), Col32(t.muted), desc);
-    DrawToggle(dl, ImVec2(p.x + w - 50.f, p.y + (h - 22.f) * 0.5f), *v);
+    {
+        if (g_font_sm) ImGui::PushFont(g_font_sm);
+        dl->AddText(ImVec2(p.x + 14.f, p.y + 28.f), U32(kMuted), desc);
+        if (g_font_sm) ImGui::PopFont();
+    }
+    DrawToggle(dl, ImVec2(p.x + w - 56.f, p.y + (h - 26.f) * 0.5f), *v);
     ImGui::PopID();
 }
 
-static bool FillSlider(const char* id, float* v, float mn, float mx)
+static void Hairline()
 {
-    const Theme& t = Themes[g.theme];
-    ImGui::PushID(id);
     ImVec2 p = ImGui::GetCursorScreenPos();
     float w = ImGui::GetContentRegionAvail().x;
-    const float h = 8.f;
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x + 14.f, p.y), ImVec2(p.x + w, p.y), U32(kLine), 1.f);
+    ImGui::Dummy(ImVec2(w, 1.f));
+}
+
+static void ValueRow(const char* label, float* v, float mn, float mx, const char* fmt)
+{
+    ImGui::PushID(label);
+    ImGui::Dummy(ImVec2(0, 2));
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), fmt, *v);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.f);
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine();
+    float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(buf).x - 14.f;
+    ImGui::SetCursorPosX(right);
+    ImGui::TextColored(kBlue, "%s", buf);
+
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    p.x += 14.f;
+    float w = ImGui::GetContentRegionAvail().x - 28.f;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.f);
     ImGui::InvisibleButton("##sl", ImVec2(w, 22.f));
     if (ImGui::IsItemActive())
     {
         float u = (ImGui::GetIO().MousePos.x - p.x) / w;
         if (u < 0.f) u = 0.f;
         if (u > 1.f) u = 1.f;
-        *v = mn + u * (mx - mn);
+        *v = mn + (mx - mn) * u;
     }
     float u = (mx == mn) ? 0.f : (*v - mn) / (mx - mn);
     if (u < 0.f) u = 0.f;
     if (u > 1.f) u = 1.f;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    float y = p.y + 7.f;
-    dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w, y + h), Col32(t.track), h * 0.5f);
-    dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w * u, y + h), Col32(t.accent), h * 0.5f);
-    dl->AddCircleFilled(ImVec2(p.x + w * u, y + h * 0.5f), 7.f, IM_COL32(250, 252, 255, 255));
+    float y = p.y + 8.f;
+    dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w, y + 5.f), U32(kTrack), 3.f);
+    dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w * u, y + 5.f), U32(kBlue), 3.f);
+    dl->AddCircleFilled(ImVec2(p.x + w * u, y + 2.5f), 8.f, IM_COL32(255, 255, 255, 255));
+    ImGui::Dummy(ImVec2(0, 6));
     ImGui::PopID();
-    return ImGui::IsItemActive();
 }
 
-static void ValueRow(const char* label, float* v, float mn, float mx, const char* fmt)
+static void Group(const char* title)
 {
-    const Theme& t = Themes[g.theme];
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), fmt, *v);
-    ImGui::TextUnformatted(label);
-    ImGui::SameLine();
-    float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(buf).x;
-    ImGui::SetCursorPosX(right);
-    ImGui::TextColored(t.accent, "%s", buf);
-    FillSlider(label, v, mn, mx);
-    ImGui::Dummy(ImVec2(0, 4));
-}
-
-static bool Pill(const char* label)
-{
-    const Theme& t = Themes[g.theme];
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.f, 6.f));
-    ImGui::PushStyleColor(ImGuiCol_Text, t.accent);
-    bool pressed = ImGui::Button(label);
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(2);
-    return pressed;
-}
-
-static void Section(const char* title)
-{
-    const Theme& t = Themes[g.theme];
-    ImGui::Dummy(ImVec2(0, 2));
-    ImGui::TextColored(t.muted, "%s", title);
-    ImGui::Dummy(ImVec2(0, 2));
-}
-
-static void BeginCard(const char* id)
-{
-    const Theme& t = Themes[g.theme];
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, t.card);
-    ImGui::PushStyleColor(ImGuiCol_Border, t.line);
+    ImGui::Dummy(ImVec2(0, 6));
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 16.f);
+    if (g_font_sm) ImGui::PushFont(g_font_sm);
+    ImGui::TextColored(kMuted, "%s", title);
+    if (g_font_sm) ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0, 6));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kCard);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12.f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.f, 12.f));
-    ImGui::BeginChild(id, ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 6));
+    ImGui::BeginChild(title, ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
 }
 
-static void EndCard()
+static void EndGroup()
 {
     ImGui::EndChild();
     ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor(2);
-    ImGui::Dummy(ImVec2(0, 10));
+    ImGui::PopStyleColor();
+}
+
+static bool SoftButton(const char* label)
+{
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14, 7));
+    ImGui::PushStyleColor(ImGuiCol_Text, kBlue);
+    bool hit = ImGui::Button(label);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    return hit;
 }
 
 static void PageStats()
 {
-    BeginCard("health");
-    Section("HEALTH");
-    RowToggle("Godmode", "Damage is ignored in this preview", &g.godmode);
-    RowToggle("One hit", nullptr, &g.one_hit);
-    RowToggle("No fall damage", nullptr, &g.no_fall);
-    ImGui::Dummy(ImVec2(0, 6));
+    Group("HEALTH");
+    ToggleRow("Godmode", "Preview switch. Nothing outside this window changes.", &g.godmode);
+    Hairline();
+    ToggleRow("No fall damage", nullptr, &g.no_fall);
+    Hairline();
     ValueRow("Heal amount", &g.heal, 1.f, 100.f, "%.0f");
-    if (Pill("Heal to max"))
-        Toast("Preview only — nothing was healed");
-    EndCard();
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.f);
+    if (SoftButton("Heal to max"))
+        g.heal = 100.f;
+    ImGui::Dummy(ImVec2(0, 8));
+    EndGroup();
 }
 
 static void PageMovement()
 {
-    BeginCard("move");
-    Section("MOVEMENT");
-    RowToggle("Infinite stamina", nullptr, &g.inf_stamina);
-    ImGui::Dummy(ImVec2(0, 4));
-    ValueRow("Walking speed", &g.walk, 1.f, 8.f, "x%.1f");
-    ValueRow("Running speed", &g.run, 1.f, 8.f, "x%.1f");
-    ValueRow("Crouching speed", &g.crouch, 1.f, 8.f, "x%.1f");
-    ValueRow("Swim speed", &g.swim, 1.f, 6.f, "x%.1f");
-    RowToggle("Infinite jumps", nullptr, &g.inf_jumps);
-    RowToggle("Don't tumble", "Ignore knockback in this preview", &g.no_tumble);
-    RowToggle("Bunny hop", nullptr, &g.bhop);
-    RowToggle("Fly", nullptr, &g.fly);
-    EndCard();
+    Group("MOVEMENT");
+    ToggleRow("Infinite stamina", nullptr, &g.stamina);
+    Hairline();
+    ValueRow("Walk", &g.walk, 0.5f, 4.f, "%.1f");
+    Hairline();
+    ValueRow("Run", &g.run, 0.5f, 6.f, "%.1f");
+    Hairline();
+    ValueRow("Crouch", &g.crouch, 0.5f, 3.f, "%.1f");
+    Hairline();
+    ToggleRow("Infinite jumps", nullptr, &g.jumps);
+    Hairline();
+    ToggleRow("Keep balance", "Don't tumble", &g.tumble);
+    EndGroup();
 }
 
 static void PageVision()
 {
-    BeginCard("vision");
-    Section("VISION");
-    RowToggle("Boxes", nullptr, &g.boxes);
-    RowToggle("Names", nullptr, &g.names);
-    RowToggle("Health bars", nullptr, &g.bars);
-    RowToggle("Skeletons", nullptr, &g.bones);
-    RowToggle("Distance", nullptr, &g.distance);
-    RowToggle("Item glow", nullptr, &g.glow);
-    RowToggle("Fullbright", nullptr, &g.fullbright);
-    RowToggle("Crosshair", nullptr, &g.crosshair);
-    ImGui::Dummy(ImVec2(0, 4));
-    ValueRow("Field of view", &g.fov, 60.f, 140.f, "%.0f");
-    EndCard();
+    Group("VISION");
+    ToggleRow("Boxes", nullptr, &g.boxes);
+    Hairline();
+    ToggleRow("Names", nullptr, &g.names);
+    Hairline();
+    ToggleRow("Health bars", nullptr, &g.bars);
+    Hairline();
+    ToggleRow("Item glow", nullptr, &g.glow);
+    Hairline();
+    ValueRow("Field of view", &g.fov, 60.f, 120.f, "%.0f");
+    EndGroup();
 }
 
 static void PageWorld()
 {
-    const char* weather[] = { "Clear", "Snow", "Blizzard", "Fog", "Aurora" };
-    BeginCard("grab");
-    Section("INTERACT");
-    RowToggle("High strength", "Preview flag only", &g.strength);
-    RowToggle("Unlimited range", nullptr, &g.range);
-    RowToggle("No overcharge", nullptr, &g.no_overcharge);
-    EndCard();
-
-    BeginCard("world");
-    Section("WORLD");
-    ValueRow("Time of day", &g.time_of_day, 0.f, 24.f, "%.0fh");
+    const char* weather[] = { "Clear", "Snow", "Blizzard", "Fog", "Night" };
+    Group("WORLD");
+    ToggleRow("High strength", nullptr, &g.strength);
+    Hairline();
+    ToggleRow("Long reach", nullptr, &g.range);
+    Hairline();
+    ValueRow("Time of day", &g.day, 0.f, 24.f, "%.0f");
+    Hairline();
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.f);
     ImGui::TextUnformatted("Weather");
-    ImGui::SetNextItemWidth(-1.f);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(160.f);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - 174.f);
     ImGui::Combo("##weather", &g.weather, weather, IM_ARRAYSIZE(weather));
-    ImGui::Dummy(ImVec2(0, 6));
+    ImGui::Dummy(ImVec2(0, 4));
+    Hairline();
     ValueRow("Fog", &g.fog, 0.f, 1.f, "%.2f");
-    ValueRow("Gravity", &g.gravity, 0.2f, 2.f, "%.2f");
-    EndCard();
+    EndGroup();
 }
 
 static void PageInventory()
 {
-    BeginCard("kits");
-    Section("KITS");
-    ImGui::TextDisabled("Buttons only update this window.");
+    Group("KITS");
     ImGui::Dummy(ImVec2(0, 4));
-    const char* kits[] = { "Med kit", "Flare", "Lockpick", "Ration", "Beacon", "Cloak" };
-    for (int i = 0; i < 6; ++i)
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.f);
+    const char* kits[] = { "Med kit", "Flare", "Lockpick", "Ration" };
+    for (int i = 0; i < 4; ++i)
     {
-        if (Pill(kits[i]))
-        {
-            char b[64];
-            std::snprintf(b, sizeof(b), "%s is a preview button", kits[i]);
-            Toast(b);
-        }
-        if ((i % 3) != 2)
-            ImGui::SameLine();
+        if (SoftButton(kits[i])) {}
+        if (i != 3) ImGui::SameLine();
     }
-    EndCard();
-
-    BeginCard("packs");
-    Section("PACKS");
-    if (Pill("Large")) Toast("Preview only");
-    ImGui::SameLine();
-    if (Pill("Medium")) Toast("Preview only");
-    ImGui::SameLine();
-    if (Pill("Small")) Toast("Preview only");
-    EndCard();
+    ImGui::Dummy(ImVec2(0, 10));
+    EndGroup();
 }
 
-static void PageSettings(bool* done)
+static void PageSettings()
 {
-    BeginCard("themes");
-    Section("THEME");
-    for (int i = 0; i < Theme_COUNT; ++i)
+    Group("THIS WINDOW");
+    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.f);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - 28.f);
+    ImGui::TextColored(kMuted, "NORTHLINE.exe is the whole app. This is one window, not a menu floating inside another one. Switches only change what you see here.");
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, 8));
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.f);
+    if (SoftButton("Reset"))
     {
-        const Theme& t = Themes[i];
-        ImGui::PushID(i);
-        ImVec2 p = ImGui::GetCursorScreenPos();
-        float w = ImGui::GetContentRegionAvail().x;
-        ImGui::InvisibleButton("##theme", ImVec2(w, 52.f));
-        if (ImGui::IsItemClicked())
-            g.theme = i;
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        ImU32 bg = Col32(t.card);
-        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + 48.f), bg, 10.f);
-        dl->AddRectFilled(ImVec2(p.x + 10, p.y + 12), ImVec2(p.x + 28, p.y + 36), Col32(t.accent), 4.f);
-        dl->AddText(ImVec2(p.x + 38, p.y + 8), Col32(Themes[g.theme].text), t.name);
-        dl->AddText(ImVec2(p.x + 38, p.y + 26), Col32(Themes[g.theme].muted), t.blurb);
-        if (g.theme == i)
-            dl->AddRect(p, ImVec2(p.x + w, p.y + 48.f), Col32(t.accent), 10.f, 0, 1.6f);
-        ImGui::PopID();
-    }
-    EndCard();
-
-    BeginCard("ui");
-    Section("WINDOW");
-    ValueRow("Density", &g.density, 0.85f, 1.25f, "%.2f");
-    RowToggle("Show framerate", nullptr, &g.show_fps);
-    ImGui::Dummy(ImVec2(0, 6));
-    if (Pill("Reset preview values"))
-    {
-        int theme = g.theme;
+        int page = g.page;
         g = State();
-        g.theme = theme;
-        g.page = Page_Settings;
-        Toast("Preview values reset");
+        g.page = page;
     }
     ImGui::SameLine();
-    if (Pill("Close"))
-        *done = true;
-    EndCard();
+    if (SoftButton("Quit"))
+        ::PostQuitMessage(0);
+    ImGui::Dummy(ImVec2(0, 10));
+    EndGroup();
 }
 
 static void DrawSidebar()
 {
-    const Theme& t = Themes[g.theme];
     static const char* names[] = { "Stats", "Movement", "Vision", "World", "Inventory", "Settings" };
+    static const ImVec4 badges[] = {
+        ImVec4(0.04f, 0.52f, 1.00f, 1.f),
+        ImVec4(1.00f, 0.58f, 0.00f, 1.f),
+        ImVec4(0.75f, 0.35f, 0.95f, 1.f),
+        ImVec4(0.20f, 0.78f, 0.72f, 1.f),
+        ImVec4(0.96f, 0.32f, 0.42f, 1.f),
+        ImVec4(0.56f, 0.56f, 0.58f, 1.f)
+    };
 
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, t.sidebar);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.f, 16.f));
-    ImGui::BeginChild("##side", ImVec2(210.f, 0.f), ImGuiChildFlags_AlwaysUseWindowPadding);
-
-    if (g_font_bold)
-        ImGui::PushFont(g_font_bold);
-    ImGui::TextUnformatted("NORTHLINE");
-    if (g_font_bold)
-        ImGui::PopFont();
-    ImGui::TextColored(t.muted, "visual test");
-    ImGui::Dummy(ImVec2(0, 10));
-    ImGui::PushStyleColor(ImGuiCol_Separator, t.line);
-    ImGui::Separator();
-    ImGui::PopStyleColor();
-    ImGui::Dummy(ImVec2(0, 8));
-
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kSide);
+    ImGui::BeginChild("##side", ImVec2(232.f, 0.f), ImGuiChildFlags_None);
+    ImGui::SetCursorPos(ImVec2(14, 10));
+    ImGui::BeginGroup();
+    TrafficLights();
+    ImGui::Dummy(ImVec2(0, 16));
+    if (g_font_title) ImGui::PushFont(g_font_title);
+    ImGui::SetCursorPosX(18);
+    ImGui::TextUnformatted("Northline");
+    if (g_font_title) ImGui::PopFont();
+    ImGui::SetCursorPosX(18);
+    if (g_font_sm) ImGui::PushFont(g_font_sm);
+    ImGui::TextColored(kMuted, "Preview");
+    if (g_font_sm) ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0, 14));
+    ImGui::SetCursorPosX(10);
+    ImGui::BeginGroup();
     for (int i = 0; i < Page_COUNT; ++i)
     {
-        ImGui::PushID(i);
-        ImVec2 p = ImGui::GetCursorScreenPos();
-        float w = ImGui::GetContentRegionAvail().x;
-        const float h = 36.f;
-        ImGui::InvisibleButton("##nav", ImVec2(w, h));
-        if (ImGui::IsItemClicked())
+        ImGui::SetCursorPosX(10);
+        if (SidebarItem(i, names[i], badges[i]))
             g.page = i;
-        bool on = g.page == i;
-        bool hov = ImGui::IsItemHovered();
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        if (on)
-            dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), Col32(t.accent, 0.18f), 8.f);
-        else if (hov)
-            dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, 12), 8.f);
-        ImU32 ic = on ? Col32(t.accent) : Col32(t.muted);
-        DrawIcon(dl, i, ImVec2(p.x + 18.f, p.y + h * 0.5f), ic);
-        dl->AddText(ImVec2(p.x + 36.f, p.y + 9.f), on ? Col32(t.text) : Col32(t.muted), names[i]);
-        ImGui::PopID();
-        ImGui::Dummy(ImVec2(0, 4));
+        ImGui::Dummy(ImVec2(0, 2));
+    }
+    ImGui::EndGroup();
+    ImGui::EndGroup();
+
+    // Drag the window from empty sidebar space.
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsAnyItemHovered())
+    {
+        ReleaseCapture();
+        ::SendMessage(g_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
     }
 
     ImGui::EndChild();
-    ImGui::PopStyleVar();
     ImGui::PopStyleColor();
 }
 
-static void DrawContent(bool* done)
+static void DrawContent()
 {
-    const Theme& t = Themes[g.theme];
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.f, 16.f));
-    ImGui::BeginChild("##content", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding);
-
-    const char* titles[] = { "Stats", "Movement", "Vision", "World", "Inventory", "Settings" };
-    if (g_font_bold)
-        ImGui::PushFont(g_font_bold);
+    static const char* titles[] = { "Stats", "Movement", "Vision", "World", "Inventory", "Settings" };
+    ImGui::BeginChild("##main", ImVec2(0, 0), ImGuiChildFlags_None);
+    ImGui::SetCursorPos(ImVec2(28, 22));
+    if (g_font_title) ImGui::PushFont(g_font_title);
     ImGui::TextUnformatted(titles[g.page]);
-    if (g_font_bold)
-        ImGui::PopFont();
-    ImGui::TextColored(t.muted, "Local preview. These switches do not leave this window.");
-    ImGui::Dummy(ImVec2(0, 8));
+    if (g_font_title) ImGui::PopFont();
 
-    float gap = 12.f;
-    float col_w = (ImGui::GetContentRegionAvail().x - gap) * 0.5f;
-    if (col_w < 220.f)
-        col_w = 0.f;
-
-    if (col_w > 0.f)
-    {
-        ImGui::BeginChild("##c0", ImVec2(col_w, 0), ImGuiChildFlags_None);
-        if (g.page == Page_Stats) PageStats();
-        else if (g.page == Page_Movement) PageMovement();
-        else if (g.page == Page_Vision) PageVision();
-        else if (g.page == Page_World) PageWorld();
-        else if (g.page == Page_Inventory) PageInventory();
-        else PageSettings(done);
-        ImGui::EndChild();
-
-        ImGui::SameLine(0.f, gap);
-        ImGui::BeginChild("##c1", ImVec2(0, 0), ImGuiChildFlags_None);
-        if (g.page == Page_Stats) PageMovement();
-        else if (g.page == Page_Movement) PageVision();
-        else if (g.page == Page_Vision) PageWorld();
-        else if (g.page == Page_World) PageInventory();
-        else if (g.page == Page_Inventory) PageStats();
-        else
-        {
-            BeginCard("about");
-            Section("ABOUT");
-            ImGui::TextWrapped("NORTHLINE is a standalone test menu. Pick a theme, flip switches, drag sliders. Nothing is injected and no other program is modified.");
-            ImGui::Dummy(ImVec2(0, 6));
-            ImGui::TextDisabled("Insert shows and hides this window.");
-            EndCard();
-        }
-        ImGui::EndChild();
-    }
-    else
-    {
-        if (g.page == Page_Stats) PageStats();
-        else if (g.page == Page_Movement) PageMovement();
-        else if (g.page == Page_Vision) PageVision();
-        else if (g.page == Page_World) PageWorld();
-        else if (g.page == Page_Inventory) PageInventory();
-        else PageSettings(done);
-    }
-
+    ImGui::SetCursorPosX(28);
+    float width = ImGui::GetContentRegionAvail().x - 28.f;
+    if (width > 560.f) width = 560.f;
+    ImGui::BeginChild("##col", ImVec2(width, 0), ImGuiChildFlags_None);
+    if (g.page == Page_Stats) PageStats();
+    else if (g.page == Page_Movement) PageMovement();
+    else if (g.page == Page_Vision) PageVision();
+    else if (g.page == Page_World) PageWorld();
+    else if (g.page == Page_Inventory) PageInventory();
+    else PageSettings();
     ImGui::EndChild();
-    ImGui::PopStyleVar();
-}
-
-static void DrawToast()
-{
-    if (ImGui::GetTime() > g_toast_until || g_toast[0] == 0)
-        return;
-    const Theme& t = Themes[g.theme];
-    ImVec2 ts = ImGui::CalcTextSize(g_toast);
-    ImVec2 pad(14.f, 8.f);
-    ImVec2 wp = ImGui::GetWindowPos();
-    ImVec2 ws = ImGui::GetWindowSize();
-    ImVec2 p(wp.x + (ws.x - ts.x) * 0.5f - pad.x, wp.y + ws.y - 46.f);
-    ImVec2 q(p.x + ts.x + pad.x * 2.f, p.y + ts.y + pad.y * 2.f);
-    ImDrawList* dl = ImGui::GetForegroundDrawList();
-    dl->AddRectFilled(p, q, Col32(t.card), 10.f);
-    dl->AddRect(p, q, Col32(t.accent, 0.8f), 10.f, 0, 1.2f);
-    dl->AddText(ImVec2(p.x + pad.x, p.y + pad.y), Col32(t.text), g_toast);
+    ImGui::EndChild();
 }
 
 int main(int, char**)
 {
     ImGui_ImplWin32_EnableDpiAwareness();
-    float main_scale = ImGui_ImplWin32_GetDpiScaleForMonitor(::MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY));
+    float dpi = ImGui_ImplWin32_GetDpiScaleForMonitor(::MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY));
+    if (dpi < 1.f) dpi = 1.f;
 
-    WNDCLASSEXW wc = { sizeof(wc), CS_CLASSDC, WndProc, 0L, 0L, GetModuleHandle(nullptr), nullptr, nullptr, nullptr, nullptr, L"NORTHLINE", nullptr };
+    const int W = (int)(1080 * dpi);
+    const int H = (int)(700 * dpi);
+
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_CLASSDC;
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = GetModuleHandle(nullptr);
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = CreateSolidBrush(RGB(28, 28, 30));
+    wc.lpszClassName = L"NORTHLINE";
     ::RegisterClassExW(&wc);
-    HWND hwnd = ::CreateWindowW(wc.lpszClassName, L"NORTHLINE", WS_OVERLAPPEDWINDOW, 80, 80, (int)(1180 * main_scale), (int)(760 * main_scale), nullptr, nullptr, wc.hInstance, nullptr);
 
-    if (!CreateDeviceD3D(hwnd))
+    int sx = ::GetSystemMetrics(SM_CXSCREEN);
+    int sy = ::GetSystemMetrics(SM_CYSCREEN);
+    g_hwnd = ::CreateWindowExW(
+        WS_EX_APPWINDOW,
+        wc.lpszClassName,
+        L"NORTHLINE",
+        WS_POPUP,
+        (sx - W) / 2, (sy - H) / 2, W, H,
+        nullptr, nullptr, wc.hInstance, nullptr);
+
+    COLORREF chrome = RGB(28, 28, 30);
+    int corner = DWMWCP_ROUND;
+    ::DwmSetWindowAttribute(g_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    ::DwmSetWindowAttribute(g_hwnd, DWMWA_BORDER_COLOR, &chrome, sizeof(chrome));
+    ::DwmSetWindowAttribute(g_hwnd, DWMWA_CAPTION_COLOR, &chrome, sizeof(chrome));
+
+    if (!CreateDeviceD3D(g_hwnd))
     {
         CleanupDeviceD3D();
         ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
         return 1;
     }
 
-    ::ShowWindow(hwnd, SW_SHOWDEFAULT);
-    ::UpdateWindow(hwnd);
+    ::ShowWindow(g_hwnd, SW_SHOWDEFAULT);
+    ::UpdateWindow(g_hwnd);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.IniFilename = nullptr;
+    ApplyStyle();
 
-    ImGuiStyle& style = ImGui::GetStyle();
-    style.WindowRounding = 16.f;
-    style.ChildRounding = 12.f;
-    style.FrameRounding = 8.f;
-    style.GrabRounding = 8.f;
-    style.PopupRounding = 10.f;
-    style.ScrollbarRounding = 8.f;
-    style.WindowBorderSize = 0.f;
-    style.ChildBorderSize = 1.f;
-    style.FrameBorderSize = 0.f;
-    style.WindowPadding = ImVec2(10.f, 10.f);
-    style.ItemSpacing = ImVec2(8.f, 6.f);
-    style.GrabMinSize = 16.f;
-    style.ScaleAllSizes(main_scale);
-    style.FontScaleDpi = main_scale;
-
-    g_font = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 17.f);
-    g_font_bold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 20.f);
+    g_font = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 17.f * dpi);
+    g_font_sm = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 13.f * dpi);
+    g_font_title = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 26.f * dpi);
     if (!g_font)
         g_font = io.Fonts->AddFontDefault();
-    if (!g_font_bold)
-        g_font_bold = g_font;
+    if (!g_font_sm)
+        g_font_sm = g_font;
+    if (!g_font_title)
+        g_font_title = g_font;
 
-    ImGui_ImplWin32_Init(hwnd);
+    ImGui_ImplWin32_Init(g_hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
 
     bool done = false;
@@ -671,9 +594,6 @@ int main(int, char**)
         }
         if (done)
             break;
-
-        if (GetAsyncKeyState(VK_INSERT) & 1)
-            g.open = !g.open;
 
         if (g_SwapChainOccluded && g_pSwapChain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED)
         {
@@ -693,57 +613,32 @@ int main(int, char**)
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
-        ApplyTheme();
 
         if (g_font)
             ImGui::PushFont(g_font);
 
-        if (g.open)
-        {
-            const Theme& t = Themes[g.theme];
-            ImGui::SetNextWindowSize(ImVec2(980.f * main_scale, 640.f * main_scale), ImGuiCond_FirstUseEver);
-            ImGui::SetNextWindowPos(ImVec2(80, 60), ImGuiCond_FirstUseEver);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.f, 8.f));
-            ImGui::PushStyleColor(ImGuiCol_WindowBg, t.window);
-            ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse;
-            ImGui::Begin("##northline", &g.open, flags);
-
-            DrawSidebar();
-            ImGui::SameLine(0.f, 8.f);
-            DrawContent(&done);
-            DrawToast();
-
-            if (g.show_fps)
-            {
-                char fps[64];
-                std::snprintf(fps, sizeof(fps), "%.0f fps", io.Framerate);
-                ImVec2 ts = ImGui::CalcTextSize(fps);
-                ImVec2 wp = ImGui::GetWindowPos();
-                ImVec2 ws = ImGui::GetWindowSize();
-                ImGui::GetWindowDrawList()->AddText(ImVec2(wp.x + ws.x - ts.x - 18.f, wp.y + 16.f), Col32(t.muted), fps);
-            }
-
-            ImGui::End();
-            ImGui::PopStyleColor();
-            ImGui::PopStyleVar();
-        }
-        else
-        {
-            ImGui::SetNextWindowPos(ImVec2(16, 16), ImGuiCond_Always);
-            ImGui::SetNextWindowBgAlpha(0.85f);
-            ImGui::Begin("##hint", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove);
-            ImGui::TextUnformatted("Insert — show NORTHLINE");
-            ImGui::End();
-        }
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, kBg);
+        ImGui::Begin("##app", nullptr,
+            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+            ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus |
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        DrawSidebar();
+        ImGui::SameLine(0.f, 0.f);
+        DrawContent();
+        ImGui::End();
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
 
         if (g_font)
             ImGui::PopFont();
 
         ImGui::Render();
-        const Theme& t = Themes[g.theme];
-        const float clear_color[4] = { t.window.x * 0.45f, t.window.y * 0.45f, t.window.z * 0.55f, 1.f };
+        const float clear[4] = { kBg.x, kBg.y, kBg.z, 1.f };
         g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
-        g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_color);
+        g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 
         HRESULT hr = g_pSwapChain->Present(1, 0);
@@ -753,9 +648,8 @@ int main(int, char**)
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
-
     CleanupDeviceD3D();
-    ::DestroyWindow(hwnd);
+    ::DestroyWindow(g_hwnd);
     ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
     return 0;
 }
@@ -765,8 +659,6 @@ bool CreateDeviceD3D(HWND hWnd)
     DXGI_SWAP_CHAIN_DESC sd;
     ZeroMemory(&sd, sizeof(sd));
     sd.BufferCount = 2;
-    sd.BufferDesc.Width = 0;
-    sd.BufferDesc.Height = 0;
     sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     sd.BufferDesc.RefreshRate.Numerator = 60;
     sd.BufferDesc.RefreshRate.Denominator = 1;
@@ -774,19 +666,17 @@ bool CreateDeviceD3D(HWND hWnd)
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     sd.OutputWindow = hWnd;
     sd.SampleDesc.Count = 1;
-    sd.SampleDesc.Quality = 0;
     sd.Windowed = TRUE;
     sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
 
-    UINT createDeviceFlags = 0;
-    D3D_FEATURE_LEVEL featureLevel;
-    const D3D_FEATURE_LEVEL featureLevelArray[2] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
-    HRESULT res = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, createDeviceFlags, featureLevelArray, 2, D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice, &featureLevel, &g_pd3dDeviceContext);
+    UINT flags = 0;
+    D3D_FEATURE_LEVEL level;
+    const D3D_FEATURE_LEVEL levels[2] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
+    HRESULT res = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, 2, D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice, &level, &g_pd3dDeviceContext);
     if (res == DXGI_ERROR_UNSUPPORTED)
-        res = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, createDeviceFlags, featureLevelArray, 2, D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice, &featureLevel, &g_pd3dDeviceContext);
+        res = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, 2, D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice, &level, &g_pd3dDeviceContext);
     if (res != S_OK)
         return false;
-
     CreateRenderTarget();
     return true;
 }
@@ -801,10 +691,10 @@ void CleanupDeviceD3D()
 
 void CreateRenderTarget()
 {
-    ID3D11Texture2D* pBackBuffer;
-    g_pSwapChain->GetBuffer(0, IID_PPV_ARGS(&pBackBuffer));
-    g_pd3dDevice->CreateRenderTargetView(pBackBuffer, nullptr, &g_mainRenderTargetView);
-    pBackBuffer->Release();
+    ID3D11Texture2D* back = nullptr;
+    g_pSwapChain->GetBuffer(0, IID_PPV_ARGS(&back));
+    g_pd3dDevice->CreateRenderTargetView(back, nullptr, &g_mainRenderTargetView);
+    back->Release();
 }
 
 void CleanupRenderTarget()
@@ -822,10 +712,11 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     switch (msg)
     {
     case WM_SIZE:
-        if (wParam == SIZE_MINIMIZED)
-            return 0;
-        g_ResizeWidth = (UINT)LOWORD(lParam);
-        g_ResizeHeight = (UINT)HIWORD(lParam);
+        if (wParam != SIZE_MINIMIZED)
+        {
+            g_ResizeWidth = (UINT)LOWORD(lParam);
+            g_ResizeHeight = (UINT)HIWORD(lParam);
+        }
         return 0;
     case WM_SYSCOMMAND:
         if ((wParam & 0xfff0) == SC_KEYMENU)
