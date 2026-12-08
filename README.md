@@ -1,79 +1,43 @@
-# ImGui TEST Cheat-Style UI (Win32 + DirectX11)
+# NORTHLINE — ImGui visual test menu
 
-Clean test UI that *looks* like a typical cheat menu.  
-**No actual functionality** — all checkboxes/sliders are dummy variables.
+Standalone Win32 + DirectX 11 window. Dark sidebar, cards, toggles, filled sliders, and four themes (**Winter** is the default, plus Midnight, Aurora, Ember).
 
-This version uses **only Dear ImGui + Windows SDK** (no GLFW, no extra libraries).  
-Perfect for Visual Studio 2022.
+Every control is local to this window. It does not attach to, read, or modify any other program.
 
-## What you need from ImGui
+## ImGui files to add
 
-1. Download ImGui:
-   ```
-   git clone https://github.com/ocornut/imgui.git
-   ```
+Clone current Dear ImGui (1.91 or newer):
 
-2. Add these files to your Visual Studio project:
-   - `imgui.cpp`
-   - `imgui_draw.cpp`
-   - `imgui_tables.cpp`
-   - `imgui_widgets.cpp`
-   - `backends/imgui_impl_win32.cpp`
-   - `backends/imgui_impl_dx11.cpp`
-
-3. Include directories (Project → Properties → C/C++ → General → Additional Include Directories):
-   ```
-   path\to\imgui
-   path\to\imgui\backends
-   ```
-
-## Visual Studio 2022 Setup (x64)
-
-1. Create a new **Empty Project** (C++) and set platform to **x64**.
-2. Add `main.cpp` + the ImGui `.cpp` files listed above.
-3. Set the include paths (see above).
-4. Linker → Input → Additional Dependencies, add:
-   ```
-   d3d11.lib
-   d3dcompiler.lib
-   dxgi.lib
-   ```
-   (These come with the Windows SDK that Visual Studio installs.)
-
-5. Build → Run.
-
-That's it. No GLFW, no OpenGL, nothing else.
-
-## Result
-
-A dark-themed window with tabs:
-- Aimbot
-- Visuals
-- Misc
-- Settings
-
-Everything is non-functional by design.
-
-## Notes
-
-- Subsystem: Windows (not Console) if you want no console window.  
-  (Project → Properties → Linker → System → SubSystem = Windows)
-- You can change colors in the style section of `main.cpp`.
-
-
-## Linker error: unresolved external symbol main
-
-`main.cpp` must contain `int main`. The repo file is the full program.
-
-In Visual Studio 2022:
-
-1. `main.cpp` is in Solution Explorer and **Excluded From Build** is No.
-2. Every `.cpp` (yours and ImGui): C/C++ → Precompiled Headers → **Not Using Precompiled Headers**.
-3. Linker → Advanced → **Entry Point** is empty. Do not type `main`.
-4. The source already has:
-
-```cpp
-#pragma comment(linker, "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
+```
+git clone https://github.com/ocornut/imgui.git
 ```
 
-That tells the linker to start at `main` with no console window.
+Add to the Visual Studio project:
+
+- `imgui.cpp`
+- `imgui_draw.cpp`
+- `imgui_tables.cpp`
+- `imgui_widgets.cpp`
+- `backends/imgui_impl_win32.cpp`
+- `backends/imgui_impl_dx11.cpp`
+
+Include directories:
+
+```
+path\to\imgui
+path\to\imgui\backends
+```
+
+## Visual Studio 2022 (x64)
+
+1. Empty C++ project, platform **x64**.
+2. Add `main.cpp` and the ImGui sources above.
+3. For every `.cpp`: C/C++ → Precompiled Headers → **Not Using Precompiled Headers**.
+4. Linker → Advanced → **Entry Point** stays empty.
+5. `main.cpp` already links `d3d11.lib`, `d3dcompiler.lib`, and `dxgi.lib` and sets the Windows entry point.
+
+Build and run. **Insert** hides and shows the menu.
+
+## If the linker says `unresolved external symbol main`
+
+`main.cpp` has to be part of the project and must not be empty. Do not type `main` into Linker → Advanced → Entry Point.
