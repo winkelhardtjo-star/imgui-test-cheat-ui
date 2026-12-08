@@ -1377,6 +1377,11 @@ static void DrawDesk()
     EndCard();
 }
 
+struct Spark { float x, y, vx, vy, life, maxl, size; };
+static Spark g_sparks[90];
+static bool g_spark_on = false;
+static bool g_spark_sent = false;
+
 static void DrawTimeLeft()
 {
     BeginCard("##time", 420.f, 240.f);
@@ -1402,11 +1407,6 @@ static void DrawTimeLeft()
     }
     EndCard();
 }
-
-struct Spark { float x, y, vx, vy, life, maxl, size; };
-static Spark g_sparks[90];
-static bool g_spark_on = false;
-static bool g_spark_sent = false;
 
 static void StartSparks(float cx, float cy)
 {
