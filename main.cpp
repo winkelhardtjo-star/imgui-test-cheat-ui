@@ -1123,7 +1123,7 @@ static void BeginCard(const char* id, float w, float h)
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22, 20));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.f);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, kCard);
-    ImGui::BeginChild(id, ImVec2(w, h), ImGuiChildFlags_None, ImGuiWindowFlags_AlwaysUseWindowPadding);
+    ImGui::BeginChild(id, ImVec2(w, h), ImGuiChildFlags_AlwaysUseWindowPadding);
 }
 
 static void EndCard()
