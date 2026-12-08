@@ -1,6 +1,5 @@
 // NORTHLINE
-// One window. The menu is the window, not a panel inside another window.
-// Standalone .exe. Controls stay on this window only.
+// One window. Display-only CS-style feature list. Nothing here talks to a game.
 
 #include "imgui.h"
 #include "imgui_impl_win32.h"
@@ -11,6 +10,7 @@
 #include <tchar.h>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 
 #pragma comment(linker, "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
 #pragma comment(lib, "d3d11.lib")
@@ -38,6 +38,49 @@ static bool                    g_SwapChainOccluded = false;
 static UINT                    g_ResizeWidth = 0, g_ResizeHeight = 0;
 static ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
 static HWND                    g_hwnd = nullptr;
+static float                   g_dpi = 1.f;
+
+static float Damp(float cur, float target, float speed)
+{
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt <= 0.f) dt = 1.f / 60.f;
+    if (dt > 0.05f) dt = 0.05f;
+    float k = 1.f - expf(-speed * dt);
+    return cur + (target - cur) * k;
+}
+
+struct AnimSlot { ImGuiID id; float v; bool used; };
+static AnimSlot g_anim[192];
+
+static float* Anim(ImGuiID id, float init)
+{
+    int free_i = -1;
+    for (int i = 0; i < 192; ++i)
+    {
+        if (g_anim[i].used && g_anim[i].id == id)
+            return &g_anim[i].v;
+        if (!g_anim[i].used && free_i < 0)
+            free_i = i;
+    }
+    if (free_i < 0) free_i = 0;
+    g_anim[free_i].id = id;
+    g_anim[free_i].v = init;
+    g_anim[free_i].used = true;
+    return &g_anim[free_i].v;
+}
+
+static ImU32 LerpU32(ImU32 a, ImU32 b, float t)
+{
+    if (t < 0.f) t = 0.f;
+    if (t > 1.f) t = 1.f;
+    int ar = (a >> 0) & 255, ag = (a >> 8) & 255, ab = (a >> 16) & 255, aa = (a >> 24) & 255;
+    int br = (b >> 0) & 255, bg = (b >> 8) & 255, bb = (b >> 16) & 255, ba = (b >> 24) & 255;
+    int r = (int)(ar + (br - ar) * t);
+    int g = (int)(ag + (bg - ag) * t);
+    int bl = (int)(ab + (bb - ab) * t);
+    int al = (int)(aa + (ba - aa) * t);
+    return IM_COL32(r, g, bl, al);
+}
 
 bool CreateDeviceD3D(HWND hWnd);
 void CleanupDeviceD3D();
@@ -46,77 +89,106 @@ void CleanupRenderTarget();
 LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 static ImFont* g_font = nullptr;
-static ImFont* g_font_sm = nullptr;
-static ImFont* g_font_title = nullptr;
+static ImFont* g_bold = nullptr;
 
-enum Page
+enum Tab
 {
-    Page_Stats = 0,
-    Page_Movement,
-    Page_Vision,
-    Page_World,
-    Page_Inventory,
-    Page_Settings,
-    Page_COUNT
+    Tab_Legit = 0,
+    Tab_Rage,
+    Tab_Visuals,
+    Tab_Misc,
+    Tab_Skins,
+    Tab_Config,
+    Tab_COUNT
 };
 
-struct State
+struct UI
 {
-    int page = Page_Stats;
-    bool godmode = false;
-    bool no_fall = true;
-    float heal = 100.f;
-    bool stamina = true;
-    float walk = 1.4f;
-    float run = 2.2f;
-    float crouch = 1.1f;
-    bool jumps = false;
-    bool tumble = true;
-    bool boxes = true;
-    bool names = true;
-    bool bars = false;
+    int tab = Tab_Legit;
+
+    bool legit = false;
+    float legit_fov = 4.f;
+    float legit_smooth = 6.f;
+    int legit_bone = 0;
+    bool rcs = false;
+    float rcs_x = 80.f;
+    float rcs_y = 80.f;
+    bool trigger = false;
+    float trigger_delay = 40.f;
+
+    bool rage = false;
+    bool autofire = false;
+    bool silent = false;
+    bool autostop = false;
+    bool body_aim = false;
+    float hitchance = 72.f;
+    float mindmg = 25.f;
+
+    bool box = true;
+    bool corner = false;
+    bool name = true;
+    bool health = true;
+    bool armor = true;
+    bool weapon = true;
+    bool ammo = false;
+    bool skeleton = false;
+    bool snap = false;
     bool glow = false;
-    float fov = 90.f;
-    bool strength = false;
-    bool range = false;
-    int weather = 1;
-    float day = 18.f;
-    float fog = 0.25f;
+    bool chams = false;
+    bool radar = false;
+    bool bomb = true;
+    bool dropped = false;
+    bool grenades = false;
+    bool night = false;
+    float view_fov = 90.f;
+
+    bool bhop = false;
+    bool strafe = false;
+    bool faststop = false;
+    bool noflash = false;
+    bool nosmoke = false;
+    bool third = false;
+    float third_dist = 120.f;
+    float viewmodel = 68.f;
+    bool hitmarker = false;
+    int hitsound = 0;
+    char clantag[32] = "NORTHLINE";
+
+    int knife = 0;
+    int glove = 0;
+    int agent = 0;
+    float wear = 0.01f;
+    int seed = 1;
+
+    int config = 0;
 };
 
-static State g;
+static UI g;
 
-static const ImVec4 kBg(0.110f, 0.110f, 0.118f, 1.f);       // #1C1C1E
-static const ImVec4 kSide(0.086f, 0.086f, 0.094f, 1.f);     // slightly darker
-static const ImVec4 kCard(0.173f, 0.173f, 0.180f, 1.f);     // #2C2C2E
-static const ImVec4 kText(0.96f, 0.96f, 0.97f, 1.f);
-static const ImVec4 kMuted(0.557f, 0.557f, 0.576f, 1.f);    // #8E8E93
-static const ImVec4 kBlue(0.039f, 0.518f, 1.000f, 1.f);     // #0A84FF
-static const ImVec4 kLine(1.f, 1.f, 1.f, 0.08f);
-static const ImVec4 kTrack(1.f, 1.f, 1.f, 0.10f);
-
-static ImU32 U32(const ImVec4& c, float a = 1.f)
-{
-    ImVec4 v = c;
-    v.w *= a;
-    return ImGui::ColorConvertFloat4ToU32(v);
-}
+static const ImVec4 kBg(0.07f, 0.07f, 0.08f, 1.f);
+static const ImVec4 kSide(0.09f, 0.09f, 0.10f, 1.f);
+static const ImVec4 kCard(0.11f, 0.11f, 0.12f, 1.f);
+static const ImVec4 kText(0.93f, 0.93f, 0.94f, 1.f);
+static const ImVec4 kMuted(0.55f, 0.56f, 0.58f, 1.f);
+static const ImVec4 kGreen(0.35f, 0.95f, 0.45f, 1.f);
+static const ImVec4 kLine(1.f, 1.f, 1.f, 0.06f);
 
 static void ApplyStyle()
 {
     ImGuiStyle& s = ImGui::GetStyle();
     s.WindowPadding = ImVec2(0, 0);
-    s.FramePadding = ImVec2(12, 8);
-    s.ItemSpacing = ImVec2(10, 8);
+    s.FramePadding = ImVec2(8, 4);
+    s.ItemSpacing = ImVec2(8, 5);
     s.WindowRounding = 0.f;
-    s.ChildRounding = 12.f;
-    s.FrameRounding = 8.f;
-    s.GrabRounding = 8.f;
-    s.PopupRounding = 12.f;
+    s.ChildRounding = 6.f;
+    s.FrameRounding = 3.f;
+    s.GrabRounding = 3.f;
+    s.PopupRounding = 6.f;
     s.WindowBorderSize = 0.f;
     s.ChildBorderSize = 0.f;
     s.FrameBorderSize = 0.f;
-    s.ScrollbarSize = 10.f;
+    s.ScrollbarSize = 8.f;
+    s.GrabMinSize = 10.f;
 
     ImVec4* c = s.Colors;
     c[ImGuiCol_Text] = kText;
@@ -125,405 +197,403 @@ static void ApplyStyle()
     c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
     c[ImGuiCol_PopupBg] = kCard;
     c[ImGuiCol_Border] = kLine;
-    c[ImGuiCol_FrameBg] = kTrack;
-    c[ImGuiCol_FrameBgHovered] = ImVec4(kBlue.x, kBlue.y, kBlue.z, 0.25f);
-    c[ImGuiCol_FrameBgActive] = ImVec4(kBlue.x, kBlue.y, kBlue.z, 0.40f);
-    c[ImGuiCol_Button] = ImVec4(kBlue.x, kBlue.y, kBlue.z, 0.16f);
-    c[ImGuiCol_ButtonHovered] = ImVec4(kBlue.x, kBlue.y, kBlue.z, 0.28f);
-    c[ImGuiCol_ButtonActive] = kBlue;
-    c[ImGuiCol_Header] = ImVec4(1, 1, 1, 0.06f);
-    c[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.08f);
-    c[ImGuiCol_HeaderActive] = kBlue;
-    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_ScrollbarGrab] = ImVec4(1, 1, 1, 0.18f);
-    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(1, 1, 1, 0.28f);
-    c[ImGuiCol_SliderGrab] = ImVec4(1, 1, 1, 1);
-    c[ImGuiCol_SliderGrabActive] = kBlue;
+    c[ImGuiCol_FrameBg] = ImVec4(1, 1, 1, 0.06f);
+    c[ImGuiCol_FrameBgHovered] = ImVec4(kGreen.x, kGreen.y, kGreen.z, 0.18f);
+    c[ImGuiCol_FrameBgActive] = ImVec4(kGreen.x, kGreen.y, kGreen.z, 0.28f);
+    c[ImGuiCol_CheckMark] = kGreen;
+    c[ImGuiCol_SliderGrab] = kGreen;
+    c[ImGuiCol_SliderGrabActive] = ImVec4(0.7f, 1.f, 0.75f, 1.f);
+    c[ImGuiCol_Button] = ImVec4(1, 1, 1, 0.06f);
+    c[ImGuiCol_ButtonHovered] = ImVec4(kGreen.x, kGreen.y, kGreen.z, 0.20f);
+    c[ImGuiCol_ButtonActive] = kGreen;
+    c[ImGuiCol_Header] = ImVec4(kGreen.x, kGreen.y, kGreen.z, 0.16f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(kGreen.x, kGreen.y, kGreen.z, 0.24f);
+    c[ImGuiCol_HeaderActive] = kGreen;
     c[ImGuiCol_Separator] = kLine;
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ScrollbarGrab] = ImVec4(1, 1, 1, 0.16f);
 }
 
-static void Glyph(ImDrawList* dl, int kind, ImVec2 c, ImU32 col)
+static bool g_sizing = false;
+static float g_cur_w = 0.f, g_cur_h = 0.f, g_tgt_w = 0.f, g_tgt_h = 0.f;
+static int g_anchor_x = 0, g_anchor_y = 0;
+
+static void ResizeWindow(int w, int h)
 {
-    if (kind == Page_Stats)
-    {
-        dl->AddRectFilled(ImVec2(c.x - 6, c.y + 1), ImVec2(c.x - 3.2f, c.y + 6), col, 1.f);
-        dl->AddRectFilled(ImVec2(c.x - 1.4f, c.y - 4), ImVec2(c.x + 1.4f, c.y + 6), col, 1.f);
-        dl->AddRectFilled(ImVec2(c.x + 3.2f, c.y - 1), ImVec2(c.x + 6, c.y + 6), col, 1.f);
-    }
-    else if (kind == Page_Movement)
-        dl->AddTriangleFilled(ImVec2(c.x, c.y - 6), ImVec2(c.x - 5.5f, c.y + 4.5f), ImVec2(c.x + 5.5f, c.y + 4.5f), col);
-    else if (kind == Page_Vision)
-    {
-        dl->AddCircle(c, 6.f, col, 20, 1.5f);
-        dl->AddCircleFilled(c, 2.f, col);
-    }
-    else if (kind == Page_World)
-        dl->AddCircleFilled(c, 6.f, col);
-    else if (kind == Page_Inventory)
-        dl->AddRect(ImVec2(c.x - 6, c.y - 4.5f), ImVec2(c.x + 6, c.y + 5.5f), col, 1.5f, 0, 1.5f);
-    else
-    {
-        dl->AddCircle(c, 6.f, col, 18, 1.5f);
-        dl->AddCircleFilled(c, 1.7f, col);
-    }
+    w = (int)(w * g_dpi);
+    h = (int)(h * g_dpi);
+    int max_w = ::GetSystemMetrics(SM_CXSCREEN) - 40;
+    int max_h = ::GetSystemMetrics(SM_CYSCREEN) - 40;
+    if (w > max_w) w = max_w;
+    if (h > max_h) h = max_h;
+
+    RECT wr;
+    ::GetWindowRect(g_hwnd, &wr);
+    g_anchor_x = (wr.left + wr.right) / 2;
+    g_anchor_y = (wr.top + wr.bottom) / 2;
+    g_cur_w = (float)(wr.right - wr.left);
+    g_cur_h = (float)(wr.bottom - wr.top);
+    g_tgt_w = (float)w;
+    g_tgt_h = (float)h;
+    g_sizing = true;
 }
 
-static void TrafficLights()
+static void TickWindow()
 {
-    ImGui::Dummy(ImVec2(0, 6));
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton("##lights", ImVec2(70, 22));
+    if (!g_sizing)
+        return;
+    g_cur_w = Damp(g_cur_w, g_tgt_w, 14.f);
+    g_cur_h = Damp(g_cur_h, g_tgt_h, 14.f);
+    int w = (int)(g_cur_w + 0.5f);
+    int h = (int)(g_cur_h + 0.5f);
+    if (fabsf(g_cur_w - g_tgt_w) < 0.8f && fabsf(g_cur_h - g_tgt_h) < 0.8f)
+    {
+        w = (int)(g_tgt_w + 0.5f);
+        h = (int)(g_tgt_h + 0.5f);
+        g_sizing = false;
+    }
+    ::SetWindowPos(g_hwnd, nullptr, g_anchor_x - w / 2, g_anchor_y - h / 2, w, h, SWP_NOZORDER);
+}
+
+static void TitleBar()
+{
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 wp = ImGui::GetWindowPos();
+    ImVec2 ws = ImGui::GetWindowSize();
+    const float bar = 42.f;
+    dl->AddRectFilled(wp, ImVec2(wp.x + ws.x, wp.y + bar), IM_COL32(18, 18, 20, 255));
+    dl->AddLine(ImVec2(wp.x, wp.y + bar), ImVec2(wp.x + ws.x, wp.y + bar), IM_COL32(255, 255, 255, 16));
+
+    if (g_bold) ImGui::PushFont(g_bold);
+    ImGui::SetCursorPos(ImVec2(16, 11));
+    ImGui::TextUnformatted("NORTHLINE");
+    if (g_bold) ImGui::PopFont();
+    ImGui::SameLine();
+    ImGui::SetCursorPosY(14);
+    ImGui::TextColored(kMuted, "display only");
+
+    // Right side: red close, yellow small, green big.
+    const float r = 7.f;
+    const float cy = wp.y + bar * 0.5f;
+    const float x0 = wp.x + ws.x - 28.f;
+    ImVec2 centers[3] = {
+        ImVec2(x0 - 48.f, cy),
+        ImVec2(x0 - 24.f, cy),
+        ImVec2(x0, cy)
+    };
     const ImU32 cols[3] = {
         IM_COL32(255, 95, 87, 255),
         IM_COL32(254, 188, 46, 255),
         IM_COL32(40, 200, 64, 255)
     };
+    const char* tips[3] = { "Close", "Small window", "Big window" };
+
     for (int i = 0; i < 3; ++i)
     {
-        ImVec2 c(p.x + 8.f + i * 20.f, p.y + 11.f);
-        dl->AddCircleFilled(c, 6.5f, cols[i]);
-        if (ImGui::IsMouseHoveringRect(ImVec2(c.x - 8, c.y - 8), ImVec2(c.x + 8, c.y + 8)) && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        ImGui::SetCursorScreenPos(ImVec2(centers[i].x - 12.f, centers[i].y - 12.f));
+        ImGui::PushID(i);
+        ImGui::InvisibleButton("##win", ImVec2(24, 24));
+        float* hv = Anim(ImGui::GetItemID(), 0.f);
+        *hv = Damp(*hv, ImGui::IsItemHovered() ? 1.f : 0.f, 18.f);
+        float radius = r + *hv * 2.2f;
+        ImU32 col = cols[i];
+        if (*hv > 0.01f)
         {
-            if (i == 0)
-                ::PostQuitMessage(0);
-            else if (i == 1)
-                ::ShowWindow(g_hwnd, SW_MINIMIZE);
-            else
-            {
-                RECT r;
-                ::GetWindowRect(g_hwnd, &r);
-                int w = 1080, h = 700;
-                int x = r.left + ((r.right - r.left) - w) / 2;
-                int y = r.top + ((r.bottom - r.top) - h) / 2;
-                ::SetWindowPos(g_hwnd, nullptr, x, y, w, h, SWP_NOZORDER);
-            }
+            dl->AddCircleFilled(centers[i], radius + 3.f, (col & 0x00FFFFFF) | ((ImU32)(40 + *hv * 50) << 24));
         }
+        dl->AddCircleFilled(centers[i], radius, col);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tips[i]);
+        if (ImGui::IsItemClicked())
+        {
+            if (i == 0) ::PostQuitMessage(0);
+            else if (i == 1) ResizeWindow(720, 460);
+            else ResizeWindow(1280, 800);
+        }
+        ImGui::PopID();
     }
-}
 
-static bool SidebarItem(int page, const char* label, const ImVec4& badge)
-{
-    ImGui::PushID(page);
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    float w = ImGui::GetContentRegionAvail().x;
-    const float h = 36.f;
-    bool clicked = ImGui::InvisibleButton("##nav", ImVec2(w, h));
-    bool on = g.page == page;
-    bool hov = ImGui::IsItemHovered();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (on)
-        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(10, 132, 255, 38), 8.f);
-    else if (hov)
-        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, 14), 8.f);
-
-    ImVec2 bmin(p.x + 8.f, p.y + 6.f);
-    ImVec2 bmax(p.x + 30.f, p.y + 30.f);
-    dl->AddRectFilled(bmin, bmax, U32(badge), 6.f);
-    Glyph(dl, page, ImVec2((bmin.x + bmax.x) * 0.5f, (bmin.y + bmax.y) * 0.5f), IM_COL32(255, 255, 255, 245));
-    dl->AddText(ImVec2(p.x + 38.f, p.y + 9.f), on ? U32(kText) : U32(ImVec4(0.82f, 0.82f, 0.84f, 1.f)), label);
-    ImGui::PopID();
-    return clicked;
-}
-
-static void DrawToggle(ImDrawList* dl, ImVec2 p, bool on)
-{
-    const float w = 42.f, h = 26.f;
-    ImU32 bg = on ? U32(kBlue) : IM_COL32(120, 120, 128, 90);
-    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), bg, h * 0.5f);
-    float x = on ? p.x + w - h + 2.f : p.x + 2.f;
-    dl->AddCircleFilled(ImVec2(x + 11.f, p.y + h * 0.5f), 10.f, IM_COL32(255, 255, 255, 255));
-}
-
-static void ToggleRow(const char* label, const char* desc, bool* v)
-{
-    ImGui::PushID(label);
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    float w = ImGui::GetContentRegionAvail().x;
-    float h = (desc && desc[0]) ? 54.f : 44.f;
-    if (ImGui::InvisibleButton("##row", ImVec2(w, h)))
-        *v = !*v;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (ImGui::IsItemHovered())
-        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, 10), 8.f);
-    float ty = desc && desc[0] ? p.y + 8.f : p.y + 12.f;
-    dl->AddText(ImVec2(p.x + 14.f, ty), U32(kText), label);
-    if (desc && desc[0])
-    {
-        if (g_font_sm) ImGui::PushFont(g_font_sm);
-        dl->AddText(ImVec2(p.x + 14.f, p.y + 28.f), U32(kMuted), desc);
-        if (g_font_sm) ImGui::PopFont();
-    }
-    DrawToggle(dl, ImVec2(p.x + w - 56.f, p.y + (h - 26.f) * 0.5f), *v);
-    ImGui::PopID();
-}
-
-static void Hairline()
-{
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    float w = ImGui::GetContentRegionAvail().x;
-    ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x + 14.f, p.y), ImVec2(p.x + w, p.y), U32(kLine), 1.f);
-    ImGui::Dummy(ImVec2(w, 1.f));
-}
-
-static void ValueRow(const char* label, float* v, float mn, float mx, const char* fmt)
-{
-    ImGui::PushID(label);
-    ImGui::Dummy(ImVec2(0, 2));
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), fmt, *v);
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.f);
-    ImGui::TextUnformatted(label);
-    ImGui::SameLine();
-    float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(buf).x - 14.f;
-    ImGui::SetCursorPosX(right);
-    ImGui::TextColored(kBlue, "%s", buf);
-
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    p.x += 14.f;
-    float w = ImGui::GetContentRegionAvail().x - 28.f;
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.f);
-    ImGui::InvisibleButton("##sl", ImVec2(w, 22.f));
-    if (ImGui::IsItemActive())
-    {
-        float u = (ImGui::GetIO().MousePos.x - p.x) / w;
-        if (u < 0.f) u = 0.f;
-        if (u > 1.f) u = 1.f;
-        *v = mn + (mx - mn) * u;
-    }
-    float u = (mx == mn) ? 0.f : (*v - mn) / (mx - mn);
-    if (u < 0.f) u = 0.f;
-    if (u > 1.f) u = 1.f;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    float y = p.y + 8.f;
-    dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w, y + 5.f), U32(kTrack), 3.f);
-    dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w * u, y + 5.f), U32(kBlue), 3.f);
-    dl->AddCircleFilled(ImVec2(p.x + w * u, y + 2.5f), 8.f, IM_COL32(255, 255, 255, 255));
-    ImGui::Dummy(ImVec2(0, 6));
-    ImGui::PopID();
-}
-
-static void Group(const char* title)
-{
-    ImGui::Dummy(ImVec2(0, 6));
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 16.f);
-    if (g_font_sm) ImGui::PushFont(g_font_sm);
-    ImGui::TextColored(kMuted, "%s", title);
-    if (g_font_sm) ImGui::PopFont();
-    ImGui::Dummy(ImVec2(0, 6));
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, kCard);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12.f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 6));
-    ImGui::BeginChild(title, ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
-}
-
-static void EndGroup()
-{
-    ImGui::EndChild();
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor();
-}
-
-static bool SoftButton(const char* label)
-{
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14, 7));
-    ImGui::PushStyleColor(ImGuiCol_Text, kBlue);
-    bool hit = ImGui::Button(label);
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(2);
-    return hit;
-}
-
-static void PageStats()
-{
-    Group("HEALTH");
-    ToggleRow("Godmode", "Preview switch. Nothing outside this window changes.", &g.godmode);
-    Hairline();
-    ToggleRow("No fall damage", nullptr, &g.no_fall);
-    Hairline();
-    ValueRow("Heal amount", &g.heal, 1.f, 100.f, "%.0f");
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.f);
-    if (SoftButton("Heal to max"))
-        g.heal = 100.f;
-    ImGui::Dummy(ImVec2(0, 8));
-    EndGroup();
-}
-
-static void PageMovement()
-{
-    Group("MOVEMENT");
-    ToggleRow("Infinite stamina", nullptr, &g.stamina);
-    Hairline();
-    ValueRow("Walk", &g.walk, 0.5f, 4.f, "%.1f");
-    Hairline();
-    ValueRow("Run", &g.run, 0.5f, 6.f, "%.1f");
-    Hairline();
-    ValueRow("Crouch", &g.crouch, 0.5f, 3.f, "%.1f");
-    Hairline();
-    ToggleRow("Infinite jumps", nullptr, &g.jumps);
-    Hairline();
-    ToggleRow("Keep balance", "Don't tumble", &g.tumble);
-    EndGroup();
-}
-
-static void PageVision()
-{
-    Group("VISION");
-    ToggleRow("Boxes", nullptr, &g.boxes);
-    Hairline();
-    ToggleRow("Names", nullptr, &g.names);
-    Hairline();
-    ToggleRow("Health bars", nullptr, &g.bars);
-    Hairline();
-    ToggleRow("Item glow", nullptr, &g.glow);
-    Hairline();
-    ValueRow("Field of view", &g.fov, 60.f, 120.f, "%.0f");
-    EndGroup();
-}
-
-static void PageWorld()
-{
-    const char* weather[] = { "Clear", "Snow", "Blizzard", "Fog", "Night" };
-    Group("WORLD");
-    ToggleRow("High strength", nullptr, &g.strength);
-    Hairline();
-    ToggleRow("Long reach", nullptr, &g.range);
-    Hairline();
-    ValueRow("Time of day", &g.day, 0.f, 24.f, "%.0f");
-    Hairline();
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.f);
-    ImGui::TextUnformatted("Weather");
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(160.f);
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - 174.f);
-    ImGui::Combo("##weather", &g.weather, weather, IM_ARRAYSIZE(weather));
-    ImGui::Dummy(ImVec2(0, 4));
-    Hairline();
-    ValueRow("Fog", &g.fog, 0.f, 1.f, "%.2f");
-    EndGroup();
-}
-
-static void PageInventory()
-{
-    Group("KITS");
-    ImGui::Dummy(ImVec2(0, 4));
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.f);
-    const char* kits[] = { "Med kit", "Flare", "Lockpick", "Ration" };
-    for (int i = 0; i < 4; ++i)
-    {
-        if (SoftButton(kits[i])) {}
-        if (i != 3) ImGui::SameLine();
-    }
-    ImGui::Dummy(ImVec2(0, 10));
-    EndGroup();
-}
-
-static void PageSettings()
-{
-    Group("THIS WINDOW");
-    ImGui::Dummy(ImVec2(0, 4));
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.f);
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - 28.f);
-    ImGui::TextColored(kMuted, "NORTHLINE.exe is the whole app. This is one window, not a menu floating inside another one. Switches only change what you see here.");
-    ImGui::PopTextWrapPos();
-    ImGui::Dummy(ImVec2(0, 8));
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.f);
-    if (SoftButton("Reset"))
-    {
-        int page = g.page;
-        g = State();
-        g.page = page;
-    }
-    ImGui::SameLine();
-    if (SoftButton("Quit"))
-        ::PostQuitMessage(0);
-    ImGui::Dummy(ImVec2(0, 10));
-    EndGroup();
-}
-
-static void DrawSidebar()
-{
-    static const char* names[] = { "Stats", "Movement", "Vision", "World", "Inventory", "Settings" };
-    static const ImVec4 badges[] = {
-        ImVec4(0.04f, 0.52f, 1.00f, 1.f),
-        ImVec4(1.00f, 0.58f, 0.00f, 1.f),
-        ImVec4(0.75f, 0.35f, 0.95f, 1.f),
-        ImVec4(0.20f, 0.78f, 0.72f, 1.f),
-        ImVec4(0.96f, 0.32f, 0.42f, 1.f),
-        ImVec4(0.56f, 0.56f, 0.58f, 1.f)
-    };
-
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, kSide);
-    ImGui::BeginChild("##side", ImVec2(232.f, 0.f), ImGuiChildFlags_None);
-    ImGui::SetCursorPos(ImVec2(14, 10));
-    ImGui::BeginGroup();
-    TrafficLights();
-    ImGui::Dummy(ImVec2(0, 16));
-    if (g_font_title) ImGui::PushFont(g_font_title);
-    ImGui::SetCursorPosX(18);
-    ImGui::TextUnformatted("Northline");
-    if (g_font_title) ImGui::PopFont();
-    ImGui::SetCursorPosX(18);
-    if (g_font_sm) ImGui::PushFont(g_font_sm);
-    ImGui::TextColored(kMuted, "Preview");
-    if (g_font_sm) ImGui::PopFont();
-    ImGui::Dummy(ImVec2(0, 14));
-    ImGui::SetCursorPosX(10);
-    ImGui::BeginGroup();
-    for (int i = 0; i < Page_COUNT; ++i)
-    {
-        ImGui::SetCursorPosX(10);
-        if (SidebarItem(i, names[i], badges[i]))
-            g.page = i;
-        ImGui::Dummy(ImVec2(0, 2));
-    }
-    ImGui::EndGroup();
-    ImGui::EndGroup();
-
-    // Drag the window from empty sidebar space.
-    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
-        ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsAnyItemHovered())
+    ImGui::SetCursorScreenPos(ImVec2(wp.x, wp.y));
+    ImGui::InvisibleButton("##drag", ImVec2(ws.x - 90.f, bar));
+    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left))
     {
         ReleaseCapture();
         ::SendMessage(g_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
     }
+    ImGui::SetCursorPos(ImVec2(0, bar));
+}
+
+static bool TabButton(const char* label, bool on, ImVec2* out_min)
+{
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float w = ImGui::GetContentRegionAvail().x;
+    const float h = 34.f;
+    ImGui::PushID(label);
+    bool hit = ImGui::InvisibleButton("##t", ImVec2(w, h));
+    float* hv = Anim(ImGui::GetItemID(), on ? 1.f : 0.f);
+    *hv = Damp(*hv, (on || ImGui::IsItemHovered()) ? 1.f : 0.f, 16.f);
+    if (out_min) *out_min = p;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (*hv > 0.01f && !on)
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, (int)(14 * *hv)));
+    ImU32 text = LerpU32(IM_COL32(160, 162, 166, 255), IM_COL32(236, 255, 240, 255), on ? 1.f : *hv * 0.45f);
+    dl->AddText(ImVec2(p.x + 16.f, p.y + 8.f), text, label);
+    ImGui::PopID();
+    return hit;
+}
+
+static void Section(const char* title)
+{
+    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::TextColored(kGreen, "%s", title);
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0, 2));
+}
+
+static void Check(const char* label, bool* v)
+{
+    ImGui::PushID(label);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float w = ImGui::GetContentRegionAvail().x;
+    const float h = 28.f;
+    if (ImGui::InvisibleButton("##sw", ImVec2(w, h)))
+        *v = !*v;
+    float* t = Anim(ImGui::GetItemID(), *v ? 1.f : 0.f);
+    *t = Damp(*t, *v ? 1.f : 0.f, 18.f);
+    float* hv = Anim(ImGui::GetItemID() + 1, 0.f);
+    *hv = Damp(*hv, ImGui::IsItemHovered() ? 1.f : 0.f, 16.f);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (*hv > 0.01f)
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, (int)(12 * *hv)), 4.f);
+    dl->AddText(ImVec2(p.x + 2.f, p.y + 5.f), IM_COL32(230, 230, 232, 255), label);
+
+    const float tw = 36.f, th = 20.f;
+    ImVec2 tp(p.x + w - tw - 2.f, p.y + (h - th) * 0.5f);
+    ImU32 off = IM_COL32(70, 72, 76, 255);
+    ImU32 on = IM_COL32(88, 242, 115, 255);
+    dl->AddRectFilled(tp, ImVec2(tp.x + tw, tp.y + th), LerpU32(off, on, *t), th * 0.5f);
+    float kx = tp.x + 3.f + *t * (tw - th);
+    dl->AddCircleFilled(ImVec2(kx + 7.f, tp.y + th * 0.5f), 7.f, IM_COL32(255, 255, 255, 255));
+    ImGui::PopID();
+}
+
+static void Slider(const char* label, float* v, float mn, float mx, const char* fmt)
+{
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::SliderFloat(label, v, mn, mx, fmt);
+}
+
+static void Checks2(const char* const* labels, bool** values, int n)
+{
+    ImGui::Columns(2, "grid", false);
+    for (int i = 0; i < n; ++i)
+    {
+        Check(labels[i], values[i]);
+        ImGui::NextColumn();
+    }
+    ImGui::Columns(1);
+}
+
+static void PageLegit()
+{
+    const char* bones[] = { "Head", "Neck", "Chest", "Stomach" };
+    Section("AIMBOT");
+    Check("Enabled", &g.legit);
+    Slider("Field of view", &g.legit_fov, 1.f, 30.f, "%.1f");
+    Slider("Smooth", &g.legit_smooth, 1.f, 20.f, "%.1f");
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::Combo("Hitbox", &g.legit_bone, bones, IM_ARRAYSIZE(bones));
+    Section("RECOIL");
+    Check("Control", &g.rcs);
+    Slider("Horizontal", &g.rcs_x, 0.f, 100.f, "%.0f");
+    Slider("Vertical", &g.rcs_y, 0.f, 100.f, "%.0f");
+    Section("TRIGGER");
+    Check("Trigger", &g.trigger);
+    Slider("Delay", &g.trigger_delay, 0.f, 250.f, "%.0f ms");
+}
+
+static void PageRage()
+{
+    Section("RAGE");
+    Check("Enabled", &g.rage);
+    Check("Auto fire", &g.autofire);
+    Check("Silent", &g.silent);
+    Check("Auto stop", &g.autostop);
+    Check("Body aim", &g.body_aim);
+    Slider("Hitchance", &g.hitchance, 0.f, 100.f, "%.0f");
+    Slider("Minimum damage", &g.mindmg, 1.f, 100.f, "%.0f");
+    ImGui::TextColored(kMuted, "Labels only. These do not run.");
+}
+
+static void PageVisuals()
+{
+    Section("PLAYERS");
+    const char* labels[] = {
+        "Box", "Corner box", "Name", "Health", "Armor", "Weapon",
+        "Ammo", "Skeleton", "Snaplines", "Glow", "Chams", "Radar"
+    };
+    bool* vals[] = {
+        &g.box, &g.corner, &g.name, &g.health, &g.armor, &g.weapon,
+        &g.ammo, &g.skeleton, &g.snap, &g.glow, &g.chams, &g.radar
+    };
+    Checks2(labels, vals, 12);
+    Section("WORLD");
+    Check("Bomb", &g.bomb);
+    Check("Dropped weapons", &g.dropped);
+    Check("Grenades", &g.grenades);
+    Check("Night mode", &g.night);
+    Slider("View field of view", &g.view_fov, 60.f, 140.f, "%.0f");
+}
+
+static void PageMisc()
+{
+    const char* sounds[] = { "None", "Bell", "Click", "Blip" };
+    Section("MOVEMENT");
+    Check("Bunny hop", &g.bhop);
+    Check("Auto strafe", &g.strafe);
+    Check("Fast stop", &g.faststop);
+    Section("REMOVES");
+    Check("No flash", &g.noflash);
+    Check("No smoke", &g.nosmoke);
+    Section("CAMERA");
+    Check("Third person", &g.third);
+    Slider("Distance", &g.third_dist, 40.f, 300.f, "%.0f");
+    Slider("Viewmodel", &g.viewmodel, 54.f, 90.f, "%.0f");
+    Section("FEEDBACK");
+    Check("Hit marker", &g.hitmarker);
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::Combo("Hit sound", &g.hitsound, sounds, IM_ARRAYSIZE(sounds));
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::InputText("Clan tag", g.clantag, sizeof(g.clantag));
+}
+
+static void PageSkins()
+{
+    const char* knives[] = { "Default", "Bayonet", "Classic", "Flip", "Gut", "Karambit", "M9", "Huntsman", "Falchion", "Butterfly" };
+    const char* gloves[] = { "Default", "Sport", "Driver", "Hand wrap", "Moto", "Specialist", "Hydra" };
+    const char* agents[] = { "Default", "SAS", "FBI", "ST6", "GIGN", "Spetsnaz" };
+    Section("ITEMS");
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::Combo("Knife", &g.knife, knives, IM_ARRAYSIZE(knives));
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::Combo("Gloves", &g.glove, gloves, IM_ARRAYSIZE(gloves));
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::Combo("Agent", &g.agent, agents, IM_ARRAYSIZE(agents));
+    Slider("Wear", &g.wear, 0.f, 1.f, "%.3f");
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::SliderInt("Seed", &g.seed, 0, 1000);
+    ImGui::TextColored(kMuted, "Pickers only. Nothing is applied.");
+}
+
+static void PageConfig()
+{
+    const char* names[] = { "Default", "Legit", "Visuals", "Misc" };
+    Section("PROFILES");
+    for (int i = 0; i < 4; ++i)
+    {
+        ImGui::PushID(i);
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        float w = ImGui::GetContentRegionAvail().x;
+        bool hit = ImGui::InvisibleButton("##cfg", ImVec2(w, 30.f));
+        if (hit)
+            g.config = i;
+        float* t = Anim(ImGui::GetItemID(), g.config == i ? 1.f : 0.f);
+        *t = Damp(*t, g.config == i ? 1.f : 0.f, 14.f);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        if (*t > 0.01f)
+            dl->AddRectFilled(p, ImVec2(p.x + w, p.y + 30.f), IM_COL32(88, 242, 115, (int)(36 * *t)), 5.f);
+        dl->AddText(ImVec2(p.x + 10.f, p.y + 6.f), LerpU32(IM_COL32(190, 190, 194, 255), IM_COL32(236, 255, 240, 255), *t), names[i]);
+        ImGui::PopID();
+    }
+    ImGui::Dummy(ImVec2(0, 6));
+    if (ImGui::Button("Load", ImVec2(88, 0)))
+        ImGui::OpenPopup("note");
+    ImGui::SameLine();
+    if (ImGui::Button("Save", ImVec2(88, 0)))
+        ImGui::OpenPopup("note");
+    if (ImGui::BeginPopup("note"))
+    {
+        ImGui::TextUnformatted("UI only. No file is written.");
+        ImGui::EndPopup();
+    }
+}
+
+static void DrawSidebar()
+{
+    static const char* names[] = { "Legit", "Rage", "Visuals", "Misc", "Skins", "Config" };
+    static float ind_y = -1.f;
+    ImVec2 mins[Tab_COUNT];
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kSide);
+    ImGui::BeginChild("##side", ImVec2(156.f, 0.f));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->ChannelsSplit(2);
+    dl->ChannelsSetCurrent(1);
+
+    ImGui::Dummy(ImVec2(0, 8));
+    for (int i = 0; i < Tab_COUNT; ++i)
+    {
+        ImGui::SetCursorPosX(0);
+        if (TabButton(names[i], g.tab == i, &mins[i]))
+            g.tab = i;
+    }
+
+    float target_y = mins[g.tab].y;
+    if (ind_y < 0.f)
+        ind_y = target_y;
+    ind_y = Damp(ind_y, target_y, 16.f);
+
+    dl->ChannelsSetCurrent(0);
+    ImVec2 wp = ImGui::GetWindowPos();
+    float w = ImGui::GetWindowSize().x;
+    dl->AddRectFilled(ImVec2(wp.x, ind_y), ImVec2(wp.x + w, ind_y + 34.f), IM_COL32(88, 242, 115, 32));
+    dl->AddRectFilled(ImVec2(wp.x, ind_y), ImVec2(wp.x + 2.f, ind_y + 34.f), IM_COL32(88, 242, 115, 255));
+    dl->ChannelsMerge();
 
     ImGui::EndChild();
     ImGui::PopStyleColor();
 }
 
-static void DrawContent()
+static void DrawPage()
 {
-    static const char* titles[] = { "Stats", "Movement", "Vision", "World", "Inventory", "Settings" };
-    ImGui::BeginChild("##main", ImVec2(0, 0), ImGuiChildFlags_None);
-    ImGui::SetCursorPos(ImVec2(28, 22));
-    if (g_font_title) ImGui::PushFont(g_font_title);
-    ImGui::TextUnformatted(titles[g.page]);
-    if (g_font_title) ImGui::PopFont();
+    static int shown = -1;
+    static float fade = 1.f;
+    static float slide = 0.f;
+    if (shown != g.tab)
+    {
+        shown = g.tab;
+        fade = 0.f;
+        slide = 16.f;
+    }
+    fade = Damp(fade, 1.f, 12.f);
+    slide = Damp(slide, 0.f, 14.f);
 
-    ImGui::SetCursorPosX(28);
-    float width = ImGui::GetContentRegionAvail().x - 28.f;
-    if (width > 560.f) width = 560.f;
-    ImGui::BeginChild("##col", ImVec2(width, 0), ImGuiChildFlags_None);
-    if (g.page == Page_Stats) PageStats();
-    else if (g.page == Page_Movement) PageMovement();
-    else if (g.page == Page_Vision) PageVision();
-    else if (g.page == Page_World) PageWorld();
-    else if (g.page == Page_Inventory) PageInventory();
-    else PageSettings();
-    ImGui::EndChild();
+    ImGui::BeginChild("##page", ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, fade);
+    ImGui::SetCursorPos(ImVec2(18, 14 + slide));
+    ImGui::BeginGroup();
+    ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x - 18.f);
+    if (g.tab == Tab_Legit) PageLegit();
+    else if (g.tab == Tab_Rage) PageRage();
+    else if (g.tab == Tab_Visuals) PageVisuals();
+    else if (g.tab == Tab_Misc) PageMisc();
+    else if (g.tab == Tab_Skins) PageSkins();
+    else PageConfig();
+    ImGui::PopItemWidth();
+    ImGui::EndGroup();
+    ImGui::PopStyleVar();
     ImGui::EndChild();
 }
 
 int main(int, char**)
 {
     ImGui_ImplWin32_EnableDpiAwareness();
-    float dpi = ImGui_ImplWin32_GetDpiScaleForMonitor(::MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY));
-    if (dpi < 1.f) dpi = 1.f;
+    g_dpi = ImGui_ImplWin32_GetDpiScaleForMonitor(::MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY));
+    if (g_dpi < 1.f) g_dpi = 1.f;
 
-    const int W = (int)(1080 * dpi);
-    const int H = (int)(700 * dpi);
+    const int W = (int)(980 * g_dpi);
+    const int H = (int)(620 * g_dpi);
 
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
@@ -531,21 +601,16 @@ int main(int, char**)
     wc.lpfnWndProc = WndProc;
     wc.hInstance = GetModuleHandle(nullptr);
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(28, 28, 30));
+    wc.hbrBackground = CreateSolidBrush(RGB(18, 18, 20));
     wc.lpszClassName = L"NORTHLINE";
     ::RegisterClassExW(&wc);
 
     int sx = ::GetSystemMetrics(SM_CXSCREEN);
     int sy = ::GetSystemMetrics(SM_CYSCREEN);
-    g_hwnd = ::CreateWindowExW(
-        WS_EX_APPWINDOW,
-        wc.lpszClassName,
-        L"NORTHLINE",
-        WS_POPUP,
-        (sx - W) / 2, (sy - H) / 2, W, H,
-        nullptr, nullptr, wc.hInstance, nullptr);
+    g_hwnd = ::CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"NORTHLINE", WS_POPUP,
+        (sx - W) / 2, (sy - H) / 2, W, H, nullptr, nullptr, wc.hInstance, nullptr);
 
-    COLORREF chrome = RGB(28, 28, 30);
+    COLORREF chrome = RGB(18, 18, 20);
     int corner = DWMWCP_ROUND;
     ::DwmSetWindowAttribute(g_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
     ::DwmSetWindowAttribute(g_hwnd, DWMWA_BORDER_COLOR, &chrome, sizeof(chrome));
@@ -568,15 +633,10 @@ int main(int, char**)
     io.IniFilename = nullptr;
     ApplyStyle();
 
-    g_font = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 17.f * dpi);
-    g_font_sm = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 13.f * dpi);
-    g_font_title = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 26.f * dpi);
-    if (!g_font)
-        g_font = io.Fonts->AddFontDefault();
-    if (!g_font_sm)
-        g_font_sm = g_font;
-    if (!g_font_title)
-        g_font_title = g_font;
+    g_font = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 16.f * g_dpi);
+    g_bold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 16.f * g_dpi);
+    if (!g_font) g_font = io.Fonts->AddFontDefault();
+    if (!g_bold) g_bold = g_font;
 
     ImGui_ImplWin32_Init(g_hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
@@ -594,6 +654,8 @@ int main(int, char**)
         }
         if (done)
             break;
+
+        TickWindow();
 
         if (g_SwapChainOccluded && g_pSwapChain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED)
         {
@@ -614,8 +676,7 @@ int main(int, char**)
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
 
-        if (g_font)
-            ImGui::PushFont(g_font);
+        if (g_font) ImGui::PushFont(g_font);
 
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(io.DisplaySize);
@@ -625,15 +686,15 @@ int main(int, char**)
             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus |
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        TitleBar();
         DrawSidebar();
         ImGui::SameLine(0.f, 0.f);
-        DrawContent();
+        DrawPage();
         ImGui::End();
         ImGui::PopStyleColor();
         ImGui::PopStyleVar();
 
-        if (g_font)
-            ImGui::PopFont();
+        if (g_font) ImGui::PopFont();
 
         ImGui::Render();
         const float clear[4] = { kBg.x, kBg.y, kBg.z, 1.f };
@@ -669,12 +730,11 @@ bool CreateDeviceD3D(HWND hWnd)
     sd.Windowed = TRUE;
     sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
 
-    UINT flags = 0;
     D3D_FEATURE_LEVEL level;
     const D3D_FEATURE_LEVEL levels[2] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
-    HRESULT res = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, 2, D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice, &level, &g_pd3dDeviceContext);
+    HRESULT res = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 2, D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice, &level, &g_pd3dDeviceContext);
     if (res == DXGI_ERROR_UNSUPPORTED)
-        res = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, 2, D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice, &level, &g_pd3dDeviceContext);
+        res = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, levels, 2, D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice, &level, &g_pd3dDeviceContext);
     if (res != S_OK)
         return false;
     CreateRenderTarget();
@@ -708,7 +768,6 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
         return true;
-
     switch (msg)
     {
     case WM_SIZE:
