@@ -59,3 +59,21 @@ Everything is non-functional by design.
 - Subsystem: Windows (not Console) if you want no console window.  
   (Project → Properties → Linker → System → SubSystem = Windows)
 - You can change colors in the style section of `main.cpp`.
+
+
+## Linker error: unresolved external symbol main
+
+`main.cpp` must contain `int main`. The repo file is the full program.
+
+In Visual Studio 2022:
+
+1. `main.cpp` is in Solution Explorer and **Excluded From Build** is No.
+2. Every `.cpp` (yours and ImGui): C/C++ → Precompiled Headers → **Not Using Precompiled Headers**.
+3. Linker → Advanced → **Entry Point** is empty. Do not type `main`.
+4. The source already has:
+
+```cpp
+#pragma comment(linker, "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
+```
+
+That tells the linker to start at `main` with no console window.
