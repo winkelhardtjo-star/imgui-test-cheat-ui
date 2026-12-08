@@ -929,6 +929,7 @@ static int g_key_plan = 1;
 static char g_key_msg[96] = "";
 static char g_made[48] = "";
 static float g_inject = 0.f;
+static float g_inject_t = 0.f;
 static float g_inject_hold = 0.f;
 
 static const char* kPlanIds[] = { "1", "7", "30", "90", "life" };
@@ -1214,6 +1215,7 @@ static void DrawTimeLeft()
     if (ImGui::Button("Open", ImVec2(-1.f, 32.f)))
     {
         g_inject = 0.f;
+        g_inject_t = 0.f;
         g_inject_hold = 0.f;
         g_front = Front_Inject;
     }
@@ -1223,93 +1225,79 @@ static void DrawTimeLeft()
 static void DrawInject()
 {
     float dt = ImGui::GetIO().DeltaTime;
+    if (dt < 0.f) dt = 0.f;
     if (dt > 0.05f) dt = 0.05f;
-    if (g_inject < 1.f)
-        g_inject += dt * (g_inject < 0.86f ? 0.20f : 0.55f);
-    else
+
+    const float duration = 6.2f;
+    if (g_inject_t < duration)
+        g_inject_t += dt;
+    float u = g_inject_t / duration;
+    if (u > 1.f) u = 1.f;
+    g_inject = 1.f - (1.f - u) * (1.f - u);
+    if (u >= 1.f)
     {
         g_inject = 1.f;
         g_inject_hold += dt;
-        if (g_inject_hold > 0.55f)
+        if (g_inject_hold > 0.4f)
         {
             g_inject_hold = 0.f;
+            g_inject_t = 0.f;
             g_front = Front_Menu;
         }
     }
-    if (g_inject > 1.f) g_inject = 1.f;
+
     int pct = (int)(g_inject * 100.f + 0.5f);
     if (pct > 100) pct = 100;
 
     const char* step = "Opening module";
-    if (g_inject >= 0.92f) step = "Injection";
-    else if (g_inject >= 0.68f) step = "Mapping image";
-    else if (g_inject >= 0.38f) step = "Resolving imports";
+    if (pct >= 100) step = "Injection";
+    else if (pct >= 74) step = "Mapping image";
+    else if (pct >= 42) step = "Resolving imports";
+    else if (pct >= 18) step = "Reading headers";
 
     ImVec2 wp = ImGui::GetWindowPos();
     ImVec2 ws = ImGui::GetWindowSize();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    float t = (float)ImGui::GetTime();
+    float time = (float)ImGui::GetTime();
 
-    float x0 = wp.x + 56.f;
-    float x1 = wp.x + ws.x - 56.f;
-    float y0 = wp.y + 78.f;
-    if (x1 < x0 + 220.f) x1 = x0 + 220.f;
+    int dots = 1 + ((int)(time * 2.f) % 3);
+    char title[24];
+    std::snprintf(title, sizeof(title), "Injection%.*s", dots, "...");
 
-    dl->AddRect(ImVec2(x0 - 18.f, y0 - 18.f), ImVec2(x1 + 18.f, y0 + 168.f), IM_COL32(255, 255, 255, 28), 10.f);
-
-    ImGui::SetCursorScreenPos(ImVec2(x0, y0));
-    ImGui::TextColored(kMuted, "MRLMZXY");
-    if (g_bold) ImGui::PushFont(g_bold);
-    ImGui::SetWindowFontScale(2.1f);
-    ImGui::TextUnformatted("Injection");
-    ImGui::SetWindowFontScale(1.f);
-    if (g_bold) ImGui::PopFont();
-
-    ImGui::TextColored(kMuted, "%s", step);
-    float pulse = 0.55f + 0.45f * sinf(t * 6.f);
-    ImGui::SameLine();
-    ImVec2 dots = ImGui::GetCursorScreenPos();
-    for (int i = 0; i < 4; ++i)
+    auto center = [&](const char* text, float y, const ImVec4& col, float scale, bool bold)
     {
-        float a = (i == (int)(t * 3.f) % 4) ? pulse : 0.22f;
-        dl->AddCircleFilled(ImVec2(dots.x + 6.f + i * 11.f, dots.y + 8.f), 2.2f, IM_COL32(255, 255, 255, (int)(255 * a)));
-    }
-    ImGui::Dummy(ImVec2(48, 14));
-    ImGui::Dummy(ImVec2(0, 16));
+        if (bold && g_bold) ImGui::PushFont(g_bold);
+        ImGui::SetWindowFontScale(scale);
+        ImVec2 ts = ImGui::CalcTextSize(text);
+        ImGui::SetCursorPos(ImVec2((ws.x - ts.x) * 0.5f, y));
+        ImGui::TextColored(col, "%s", text);
+        ImGui::SetWindowFontScale(1.f);
+        if (bold && g_bold) ImGui::PopFont();
+    };
 
-    ImVec2 bar = ImGui::GetCursorScreenPos();
-    float bw = x1 - x0;
-    float bh = 4.f;
-    dl->AddRectFilled(bar, ImVec2(bar.x + bw, bar.y + bh), IM_COL32(38, 38, 38, 255), 2.f);
+    center("MRLMZXY", 118.f, kMuted, 1.f, false);
+    center(title, 146.f, kText, 1.7f, true);
+
+    float bw = ws.x - 160.f;
+    if (bw > 420.f) bw = 420.f;
+    if (bw < 180.f) bw = ws.x - 48.f;
+    float bh = 3.f;
+    float by = wp.y + 214.f;
+    float bx = wp.x + (ws.x - bw) * 0.5f;
+    dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), IM_COL32(36, 36, 36, 255), 2.f);
     float fw = bw * g_inject;
-    if (fw > 1.f)
+    if (fw > 0.5f)
+        dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + fw, by + bh), IM_COL32(244, 244, 244, 255), 2.f);
+    if (g_inject > 0.01f && g_inject < 1.f)
     {
-        dl->AddRectFilled(bar, ImVec2(bar.x + fw, bar.y + bh), IM_COL32(244, 244, 244, 255), 2.f);
-        float shim = fmodf(t * 0.45f, 1.f);
-        float sx = bar.x + fw * shim;
-        float sw = 36.f;
-        if (sx + sw > bar.x + fw) sw = bar.x + fw - sx;
-        if (sw > 4.f)
-            dl->AddRectFilled(ImVec2(sx, bar.y - 1.f), ImVec2(sx + sw, bar.y + bh + 1.f), IM_COL32(255, 255, 255, 90), 2.f);
+        float cap = bx + fw;
+        dl->AddRectFilled(ImVec2(cap - 1.f, by - 3.f), ImVec2(cap + 1.f, by + bh + 3.f), IM_COL32(255, 255, 255, 230));
     }
-    ImGui::Dummy(ImVec2(bw, 14));
 
-    const char* stages[] = { "Module", "Imports", "Image", "Entry" };
-    float col = bw / 4.f;
-    ImVec2 row = ImGui::GetCursorScreenPos();
-    for (int i = 0; i < 4; ++i)
-    {
-        bool on = g_inject >= (i * 0.24f);
-        ImU32 colr = on ? IM_COL32(244, 244, 244, 255) : IM_COL32(90, 90, 90, 255);
-        dl->AddRectFilled(ImVec2(row.x + i * col, row.y + 4.f), ImVec2(row.x + i * col + 7.f, row.y + 11.f), colr, 1.f);
-        dl->AddText(ImVec2(row.x + i * col + 12.f, row.y), colr, stages[i]);
-    }
     char num[8];
     std::snprintf(num, sizeof(num), "%d%%", pct);
-    ImVec2 ns = ImGui::CalcTextSize(num);
-    if (g_bold) ImGui::PushFont(g_bold);
-    dl->AddText(ImVec2(x1 - ns.x, row.y - 28.f), IM_COL32(244, 244, 244, 255), num);
-    if (g_bold) ImGui::PopFont();
+    center(num, 232.f, kText, 1.35f, true);
+    center(step, 268.f, kMuted, 1.f, false);
 }
 
 static void DrawFront()
