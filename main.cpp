@@ -165,13 +165,13 @@ struct UI
 
 static UI g;
 
-static const ImVec4 kBg(0.07f, 0.07f, 0.08f, 1.f);
-static const ImVec4 kSide(0.09f, 0.09f, 0.10f, 1.f);
-static const ImVec4 kCard(0.11f, 0.11f, 0.12f, 1.f);
-static const ImVec4 kText(0.93f, 0.93f, 0.94f, 1.f);
-static const ImVec4 kMuted(0.55f, 0.56f, 0.58f, 1.f);
-static const ImVec4 kGreen(0.35f, 0.95f, 0.45f, 1.f);
-static const ImVec4 kLine(1.f, 1.f, 1.f, 0.06f);
+static const ImVec4 kBg(0.00f, 0.00f, 0.00f, 1.f);
+static const ImVec4 kSide(0.09f, 0.09f, 0.09f, 1.f);
+static const ImVec4 kCard(0.09f, 0.09f, 0.09f, 1.f);
+static const ImVec4 kText(1.00f, 1.00f, 1.00f, 1.f);
+static const ImVec4 kMuted(0.62f, 0.62f, 0.62f, 1.f);
+static const ImVec4 kGreen(1.00f, 1.00f, 1.00f, 1.f);
+static const ImVec4 kLine(1.f, 1.f, 1.f, 0.10f);
 
 static void ApplyStyle()
 {
@@ -201,8 +201,8 @@ static void ApplyStyle()
     c[ImGuiCol_FrameBgHovered] = ImVec4(kGreen.x, kGreen.y, kGreen.z, 0.18f);
     c[ImGuiCol_FrameBgActive] = ImVec4(kGreen.x, kGreen.y, kGreen.z, 0.28f);
     c[ImGuiCol_CheckMark] = kGreen;
-    c[ImGuiCol_SliderGrab] = kGreen;
-    c[ImGuiCol_SliderGrabActive] = ImVec4(0.7f, 1.f, 0.75f, 1.f);
+    c[ImGuiCol_SliderGrab] = ImVec4(1.f, 1.f, 1.f, 1.f);
+    c[ImGuiCol_SliderGrabActive] = ImVec4(1.f, 1.f, 1.f, 1.f);
     c[ImGuiCol_Button] = ImVec4(1, 1, 1, 0.06f);
     c[ImGuiCol_ButtonHovered] = ImVec4(kGreen.x, kGreen.y, kGreen.z, 0.20f);
     c[ImGuiCol_ButtonActive] = kGreen;
@@ -255,14 +255,49 @@ static void TickWindow()
     ::SetWindowPos(g_hwnd, nullptr, g_anchor_x - w / 2, g_anchor_y - h / 2, w, h, SWP_NOZORDER);
 }
 
+static bool g_full = false;
+static RECT g_before_full = {};
+
+static void MinimizeToTaskbar()
+{
+    g_sizing = false;
+    ::ShowWindow(g_hwnd, SW_MINIMIZE);
+}
+
+static void ToggleFullscreen()
+{
+    g_sizing = false;
+    if (!g_full)
+    {
+        ::GetWindowRect(g_hwnd, &g_before_full);
+        HMONITOR mon = ::MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof(mi);
+        if (!::GetMonitorInfoW(mon, &mi))
+            return;
+        RECT r = mi.rcMonitor;
+        ::SetWindowPos(g_hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_SHOWWINDOW);
+        g_full = true;
+    }
+    else
+    {
+        int w = g_before_full.right - g_before_full.left;
+        int h = g_before_full.bottom - g_before_full.top;
+        if (w < 200) w = (int)(720 * g_dpi);
+        if (h < 200) h = (int)(460 * g_dpi);
+        ::SetWindowPos(g_hwnd, nullptr, g_before_full.left, g_before_full.top, w, h, SWP_NOZORDER);
+        g_full = false;
+    }
+}
+
 static void TitleBar()
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 wp = ImGui::GetWindowPos();
     ImVec2 ws = ImGui::GetWindowSize();
     const float bar = 42.f;
-    dl->AddRectFilled(wp, ImVec2(wp.x + ws.x, wp.y + bar), IM_COL32(18, 18, 20, 255));
-    dl->AddLine(ImVec2(wp.x, wp.y + bar), ImVec2(wp.x + ws.x, wp.y + bar), IM_COL32(255, 255, 255, 16));
+    dl->AddRectFilled(wp, ImVec2(wp.x + ws.x, wp.y + bar), IM_COL32(0, 0, 0, 255));
+    dl->AddLine(ImVec2(wp.x, wp.y + bar), ImVec2(wp.x + ws.x, wp.y + bar), IM_COL32(255, 255, 255, 28));
 
     if (g_bold) ImGui::PushFont(g_bold);
     ImGui::SetCursorPos(ImVec2(16, 11));
@@ -286,7 +321,7 @@ static void TitleBar()
         IM_COL32(254, 188, 46, 255),
         IM_COL32(40, 200, 64, 255)
     };
-    const char* tips[3] = { "Close", "Small window", "Big window" };
+    const char* tips[3] = { "Close", "Taskbar", "Full screen" };
 
     for (int i = 0; i < 3; ++i)
     {
@@ -307,8 +342,8 @@ static void TitleBar()
         if (ImGui::IsItemClicked())
         {
             if (i == 0) ::PostQuitMessage(0);
-            else if (i == 1) ResizeWindow(720, 460);
-            else ResizeWindow(1280, 800);
+            else if (i == 1) MinimizeToTaskbar();
+            else ToggleFullscreen();
         }
         ImGui::PopID();
     }
@@ -336,7 +371,7 @@ static bool TabButton(const char* label, bool on, ImVec2* out_min)
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (*hv > 0.01f && !on)
         dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, (int)(14 * *hv)));
-    ImU32 text = LerpU32(IM_COL32(160, 162, 166, 255), IM_COL32(236, 255, 240, 255), on ? 1.f : *hv * 0.45f);
+    ImU32 text = LerpU32(IM_COL32(150, 150, 150, 255), IM_COL32(255, 255, 255, 255), on ? 1.f : *hv * 0.55f);
     dl->AddText(ImVec2(p.x + 16.f, p.y + 8.f), text, label);
     ImGui::PopID();
     return hit;
@@ -370,11 +405,11 @@ static void Check(const char* label, bool* v)
 
     const float tw = 36.f, th = 20.f;
     ImVec2 tp(p.x + w - tw - 2.f, p.y + (h - th) * 0.5f);
-    ImU32 off = IM_COL32(70, 72, 76, 255);
-    ImU32 on = IM_COL32(88, 242, 115, 255);
+    ImU32 off = IM_COL32(42, 42, 42, 255);
+    ImU32 on = IM_COL32(255, 255, 255, 255);
     dl->AddRectFilled(tp, ImVec2(tp.x + tw, tp.y + th), LerpU32(off, on, *t), th * 0.5f);
     float kx = tp.x + 3.f + *t * (tw - th);
-    dl->AddCircleFilled(ImVec2(kx + 7.f, tp.y + th * 0.5f), 7.f, IM_COL32(255, 255, 255, 255));
+    dl->AddCircleFilled(ImVec2(kx + 7.f, tp.y + th * 0.5f), 7.f, LerpU32(IM_COL32(190, 190, 190, 255), IM_COL32(0, 0, 0, 255), *t));
     ImGui::PopID();
 }
 
@@ -502,8 +537,8 @@ static void PageConfig()
         *t = Damp(*t, g.config == i ? 1.f : 0.f, 14.f);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         if (*t > 0.01f)
-            dl->AddRectFilled(p, ImVec2(p.x + w, p.y + 30.f), IM_COL32(88, 242, 115, (int)(36 * *t)), 5.f);
-        dl->AddText(ImVec2(p.x + 10.f, p.y + 6.f), LerpU32(IM_COL32(190, 190, 194, 255), IM_COL32(236, 255, 240, 255), *t), names[i]);
+            dl->AddRectFilled(p, ImVec2(p.x + w, p.y + 30.f), IM_COL32(255, 255, 255, (int)(28 * *t)), 5.f);
+        dl->AddText(ImVec2(p.x + 10.f, p.y + 6.f), LerpU32(IM_COL32(170, 170, 170, 255), IM_COL32(255, 255, 255, 255), *t), names[i]);
         ImGui::PopID();
     }
     ImGui::Dummy(ImVec2(0, 6));
@@ -519,14 +554,15 @@ static void PageConfig()
     }
 }
 
-static void DrawSidebar()
+static void DrawSidebar(float height)
 {
     static const char* names[] = { "Legit", "Rage", "Visuals", "Misc", "Skins", "Config" };
     static float ind_y = -1.f;
     ImVec2 mins[Tab_COUNT];
 
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, kSide);
-    ImGui::BeginChild("##side", ImVec2(156.f, 0.f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kCard);
+    ImGui::BeginChild("##side", ImVec2(150.f, height), ImGuiChildFlags_None);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->ChannelsSplit(2);
     dl->ChannelsSetCurrent(1);
@@ -547,15 +583,16 @@ static void DrawSidebar()
     dl->ChannelsSetCurrent(0);
     ImVec2 wp = ImGui::GetWindowPos();
     float w = ImGui::GetWindowSize().x;
-    dl->AddRectFilled(ImVec2(wp.x, ind_y), ImVec2(wp.x + w, ind_y + 34.f), IM_COL32(88, 242, 115, 32));
-    dl->AddRectFilled(ImVec2(wp.x, ind_y), ImVec2(wp.x + 2.f, ind_y + 34.f), IM_COL32(88, 242, 115, 255));
+    dl->AddRectFilled(ImVec2(wp.x, ind_y), ImVec2(wp.x + w, ind_y + 34.f), IM_COL32(255, 255, 255, 18));
+    dl->AddRectFilled(ImVec2(wp.x, ind_y), ImVec2(wp.x + 2.f, ind_y + 34.f), IM_COL32(255, 255, 255, 255));
     dl->ChannelsMerge();
 
     ImGui::EndChild();
     ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
 }
 
-static void DrawPage()
+static void DrawPage(float width, float height)
 {
     static int shown = -1;
     static float fade = 1.f;
@@ -569,7 +606,9 @@ static void DrawPage()
     fade = Damp(fade, 1.f, 12.f);
     slide = Damp(slide, 0.f, 14.f);
 
-    ImGui::BeginChild("##page", ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kCard);
+    ImGui::BeginChild("##page", ImVec2(width, height), ImGuiChildFlags_None);
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, fade);
     ImGui::SetCursorPos(ImVec2(18, 14 + slide));
     ImGui::BeginGroup();
@@ -584,6 +623,8 @@ static void DrawPage()
     ImGui::EndGroup();
     ImGui::PopStyleVar();
     ImGui::EndChild();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
 }
 
 int main(int, char**)
@@ -592,8 +633,8 @@ int main(int, char**)
     g_dpi = ImGui_ImplWin32_GetDpiScaleForMonitor(::MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY));
     if (g_dpi < 1.f) g_dpi = 1.f;
 
-    const int W = (int)(980 * g_dpi);
-    const int H = (int)(620 * g_dpi);
+    const int W = (int)(720 * g_dpi);
+    const int H = (int)(460 * g_dpi);
 
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
@@ -601,7 +642,7 @@ int main(int, char**)
     wc.lpfnWndProc = WndProc;
     wc.hInstance = GetModuleHandle(nullptr);
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(18, 18, 20));
+    wc.hbrBackground = CreateSolidBrush(RGB(0, 0, 0));
     wc.lpszClassName = L"NORTHLINE";
     ::RegisterClassExW(&wc);
 
@@ -610,7 +651,7 @@ int main(int, char**)
     g_hwnd = ::CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"NORTHLINE", WS_POPUP,
         (sx - W) / 2, (sy - H) / 2, W, H, nullptr, nullptr, wc.hInstance, nullptr);
 
-    COLORREF chrome = RGB(18, 18, 20);
+    COLORREF chrome = RGB(0, 0, 0);
     int corner = DWMWCP_ROUND;
     ::DwmSetWindowAttribute(g_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
     ::DwmSetWindowAttribute(g_hwnd, DWMWA_BORDER_COLOR, &chrome, sizeof(chrome));
@@ -687,9 +728,16 @@ int main(int, char**)
             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus |
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         TitleBar();
-        DrawSidebar();
-        ImGui::SameLine(0.f, 0.f);
-        DrawPage();
+        const float gap = 15.f;
+        const float top = 42.f + gap;
+        float body_h = io.DisplaySize.y - top - gap;
+        if (body_h < 40.f) body_h = 40.f;
+        ImGui::SetCursorPos(ImVec2(gap, top));
+        DrawSidebar(body_h);
+        ImGui::SameLine(0.f, gap);
+        float page_w = ImGui::GetContentRegionAvail().x - gap;
+        if (page_w < 40.f) page_w = 40.f;
+        DrawPage(page_w, body_h);
         ImGui::End();
         ImGui::PopStyleColor();
         ImGui::PopStyleVar();
