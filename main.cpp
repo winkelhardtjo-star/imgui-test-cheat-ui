@@ -99,6 +99,7 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 static ImFont* g_font = nullptr;
 static ImFont* g_bold = nullptr;
+static ImFont* g_mono = nullptr;
 
 enum Tab
 {
@@ -180,7 +181,7 @@ static ImVec4 kCard(0.09f, 0.09f, 0.09f, 1.f);
 static ImVec4 kText(1.00f, 1.00f, 1.00f, 1.f);
 static ImVec4 kMuted(0.62f, 0.62f, 0.62f, 1.f);
 static ImVec4 kGreen(1.00f, 1.00f, 1.00f, 1.f);
-static const ImVec4 kLine(1.f, 1.f, 1.f, 0.10f);
+static ImVec4 kLine(1.f, 1.f, 1.f, 0.10f);
 
 static void ApplyStyle()
 {
@@ -768,6 +769,172 @@ static void LoadProfiles()
     ApplyProfile(0);
 }
 
+enum { Theme_Mono = 0, Theme_Rose, Theme_Christmas, Theme_Midnight, Theme_Amber, Theme_Ice, Theme_COUNT };
+static int g_theme = Theme_Mono;
+static const char* kThemeNames[] = { "Mono", "Rose", "Christmas", "Midnight", "Amber", "Ice" };
+
+static void ThemePath(char* out, int n)
+{
+    ::GetModuleFileNameA(nullptr, out, n);
+    char* slash = std::strrchr(out, '\\');
+    if (!slash) slash = std::strrchr(out, '/');
+    if (slash) std::strcpy(slash + 1, "mrlmzxy.theme");
+    else std::strcpy(out, "mrlmzxy.theme");
+}
+
+static void ApplyTheme(int id)
+{
+    if (id < 0 || id >= Theme_COUNT) id = 0;
+    g_theme = id;
+    struct C { float r, g, b; };
+    const C bg[] = {
+        { 0.00f, 0.00f, 0.00f }, { 0.07f, 0.02f, 0.03f }, { 0.02f, 0.05f, 0.03f },
+        { 0.02f, 0.03f, 0.07f }, { 0.06f, 0.04f, 0.02f }, { 0.03f, 0.05f, 0.07f }
+    };
+    const C card[] = {
+        { 0.09f, 0.09f, 0.09f }, { 0.16f, 0.06f, 0.08f }, { 0.05f, 0.11f, 0.07f },
+        { 0.06f, 0.08f, 0.14f }, { 0.12f, 0.09f, 0.05f }, { 0.07f, 0.10f, 0.13f }
+    };
+    const C text[] = {
+        { 1.00f, 1.00f, 1.00f }, { 1.00f, 0.94f, 0.95f }, { 0.96f, 0.98f, 0.96f },
+        { 0.93f, 0.95f, 1.00f }, { 1.00f, 0.96f, 0.90f }, { 0.94f, 0.97f, 1.00f }
+    };
+    const C muted[] = {
+        { 0.62f, 0.62f, 0.62f }, { 0.78f, 0.55f, 0.60f }, { 0.62f, 0.78f, 0.66f },
+        { 0.58f, 0.64f, 0.80f }, { 0.78f, 0.66f, 0.48f }, { 0.62f, 0.74f, 0.82f }
+    };
+    const C accent[] = {
+        { 1.00f, 1.00f, 1.00f }, { 0.93f, 0.35f, 0.48f }, { 0.82f, 0.16f, 0.18f },
+        { 0.45f, 0.62f, 1.00f }, { 0.95f, 0.72f, 0.28f }, { 0.70f, 0.90f, 1.00f }
+    };
+    kBg = ImVec4(bg[id].r, bg[id].g, bg[id].b, 1.f);
+    kSide = kCard = ImVec4(card[id].r, card[id].g, card[id].b, 1.f);
+    kText = ImVec4(text[id].r, text[id].g, text[id].b, 1.f);
+    kMuted = ImVec4(muted[id].r, muted[id].g, muted[id].b, 1.f);
+    kGreen = ImVec4(accent[id].r, accent[id].g, accent[id].b, 1.f);
+    kLine = ImVec4(accent[id].r, accent[id].g, accent[id].b, 0.16f);
+    ApplyStyle();
+    char path[MAX_PATH];
+    ThemePath(path, MAX_PATH);
+    FILE* f = std::fopen(path, "w");
+    if (!f) return;
+    std::fprintf(f, "%d\n", g_theme);
+    std::fclose(f);
+}
+
+static void LoadTheme()
+{
+    char path[MAX_PATH];
+    ThemePath(path, MAX_PATH);
+    FILE* f = std::fopen(path, "r");
+    if (!f) return;
+    int id = 0;
+    if (std::fscanf(f, "%d", &id) == 1)
+        ApplyTheme(id);
+    std::fclose(f);
+}
+
+struct Mote { float x, y, seed; };
+static Mote g_motes[56];
+static bool g_motes_ready = false;
+
+static void DrawAtmosphere()
+{
+    if (!g_motes_ready)
+    {
+        for (int i = 0; i < 56; ++i)
+        {
+            g_motes[i].x = (float)((i * 97) % 1000) / 1000.f;
+            g_motes[i].y = (float)((i * 53) % 1000) / 1000.f;
+            g_motes[i].seed = (float)((i * 17) % 100) / 100.f;
+        }
+        g_motes_ready = true;
+    }
+    if (g_theme == Theme_Mono)
+        return;
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 wp = ImGui::GetWindowPos();
+    ImVec2 ws = ImGui::GetWindowSize();
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt > 0.05f) dt = 0.05f;
+    float time = (float)ImGui::GetTime();
+    bool snow = g_theme == Theme_Christmas || g_theme == Theme_Ice;
+    bool rise = g_theme == Theme_Amber;
+    bool stars = g_theme == Theme_Midnight;
+    bool petals = g_theme == Theme_Rose;
+
+    if (g_theme == Theme_Rose && g_mono)
+    {
+        static const char* rose[] = {
+            "      @@@@",
+            "    @@@@@@@@",
+            "   @@@@  @@@@",
+            "  @@@  @@  @@@",
+            "   @@@@  @@@@",
+            "    @@@@@@@@",
+            "      @@@@",
+            "       ||",
+            "       ||",
+            "      /  \\"
+        };
+        float x = wp.x + ws.x - 168.f;
+        float y = wp.y + (ws.y - 160.f) * 0.5f;
+        ImU32 col = U32(kGreen, 0.38f);
+        for (int i = 0; i < 10; ++i)
+            dl->AddText(g_mono, 15.f, ImVec2(x, y + i * 16.f), col, rose[i]);
+    }
+    if (g_theme == Theme_Christmas && g_mono)
+    {
+        static const char* tree[] = { "    *", "   ***", "  *****", " *******", "   |||" };
+        float x = wp.x + 18.f;
+        float y = wp.y + ws.y - 96.f;
+        ImU32 col = U32(kGreen, 0.55f);
+        for (int i = 0; i < 5; ++i)
+            dl->AddText(g_mono, 14.f, ImVec2(x, y + i * 14.f), col, tree[i]);
+    }
+
+    int count = stars ? 36 : 48;
+    for (int i = 0; i < count; ++i)
+    {
+        Mote& m = g_motes[i];
+        if (!stars)
+        {
+            float speed = rise ? -(0.03f + m.seed * 0.05f) : (0.035f + m.seed * 0.07f);
+            m.y += speed * dt;
+            m.x += sinf(time * 0.7f + m.seed * 8.f) * dt * 0.03f;
+            if (m.y > 1.08f) m.y = -0.06f;
+            if (m.y < -0.08f) m.y = 1.06f;
+            if (m.x < -0.05f) m.x += 1.f;
+            if (m.x > 1.05f) m.x -= 1.f;
+        }
+        float px = wp.x + m.x * ws.x;
+        float py = wp.y + m.y * ws.y;
+        if (stars)
+        {
+            float tw = 0.35f + 0.65f * (0.5f + 0.5f * sinf(time * 2.f + m.seed * 20.f));
+            dl->AddCircleFilled(ImVec2(px, py), 1.1f, IM_COL32(220, 230, 255, (int)(180 * tw)));
+        }
+        else if (petals)
+        {
+            float s = 2.2f + m.seed * 2.4f;
+            dl->AddCircleFilled(ImVec2(px, py), s, U32(kGreen, 0.45f));
+            dl->AddCircleFilled(ImVec2(px + s * 0.6f, py - s * 0.3f), s * 0.45f, IM_COL32(255, 220, 228, 90));
+        }
+        else if (snow)
+        {
+            float s = 1.1f + m.seed * 2.2f;
+            int a = g_theme == Theme_Ice ? 170 : 210;
+            dl->AddCircleFilled(ImVec2(px, py), s, IM_COL32(255, 255, 255, a));
+        }
+        else if (rise)
+        {
+            float s = 1.2f + m.seed * 1.6f;
+            dl->AddCircleFilled(ImVec2(px, py), s, U32(kGreen, 0.55f));
+        }
+    }
+}
+
 static void PageConfig()
 {
     Section("PROFILES");
@@ -832,6 +999,18 @@ static void PageConfig()
     ImGui::SetNextItemWidth(-1.f);
     ImGui::ColorEdit3("Accent", &kGreen.x);
     ImGui::TextColored(kMuted, "Save stores these colors in the selected config.");
+
+    Section("THEMES");
+    for (int i = 0; i < Theme_COUNT; ++i)
+    {
+        if (i % 3 != 0) ImGui::SameLine();
+        bool on = g_theme == i;
+        if (on) ImGui::PushStyleColor(ImGuiCol_Button, kGreen);
+        if (ImGui::Button(kThemeNames[i], ImVec2(100, 0)))
+            ApplyTheme(i);
+        if (on) ImGui::PopStyleColor();
+    }
+    ImGui::TextColored(kMuted, "Rose draws an ASCII rose. Christmas and Ice send snow across the menu.");
 }
 
 static void DrawSidebar(float height)
@@ -1217,9 +1396,64 @@ static void DrawTimeLeft()
         g_inject = 0.f;
         g_inject_t = 0.f;
         g_inject_hold = 0.f;
+        g_spark_sent = false;
+        g_spark_on = false;
         g_front = Front_Inject;
     }
     EndCard();
+}
+
+struct Spark { float x, y, vx, vy, life, maxl, size; };
+static Spark g_sparks[90];
+static bool g_spark_on = false;
+static bool g_spark_sent = false;
+
+static void StartSparks(float cx, float cy)
+{
+    g_spark_on = true;
+    for (int i = 0; i < 90; ++i)
+    {
+        float a = i * 0.07f + (i % 3) * 0.45f;
+        float sp = 40.f + (float)(i % 12) * 18.f;
+        g_sparks[i].x = cx;
+        g_sparks[i].y = cy;
+        g_sparks[i].vx = cosf(a) * sp;
+        g_sparks[i].vy = sinf(a) * sp;
+        g_sparks[i].life = 0.75f + (i % 8) * 0.07f;
+        g_sparks[i].maxl = g_sparks[i].life;
+        g_sparks[i].size = 1.3f + (i % 4) * 0.8f;
+    }
+}
+
+static void DrawSparks(float dt)
+{
+    if (!g_spark_on)
+        return;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    bool any = false;
+    for (int i = 0; i < 90; ++i)
+    {
+        Spark& s = g_sparks[i];
+        if (s.life <= 0.f)
+            continue;
+        any = true;
+        s.life -= dt;
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        s.vy += 36.f * dt;
+        float t = s.life / s.maxl;
+        if (t < 0.f) t = 0.f;
+        ImU32 col = (i % 3 == 0) ? U32(kGreen, t) : IM_COL32(255, 255, 255, (int)(255 * t));
+        dl->AddCircleFilled(ImVec2(s.x, s.y), s.size * t + 0.3f, col);
+        if ((i % 2) == 0)
+        {
+            float arm = 5.f * t;
+            dl->AddLine(ImVec2(s.x - arm, s.y), ImVec2(s.x + arm, s.y), col, 1.1f);
+            dl->AddLine(ImVec2(s.x, s.y - arm), ImVec2(s.x, s.y + arm), col, 1.1f);
+        }
+    }
+    if (!any)
+        g_spark_on = false;
 }
 
 static void DrawInject()
@@ -1238,10 +1472,11 @@ static void DrawInject()
     {
         g_inject = 1.f;
         g_inject_hold += dt;
-        if (g_inject_hold > 0.4f)
+        if (g_inject_hold > 1.35f)
         {
             g_inject_hold = 0.f;
             g_inject_t = 0.f;
+            g_spark_sent = false;
             g_front = Front_Menu;
         }
     }
@@ -1250,7 +1485,7 @@ static void DrawInject()
     if (pct > 100) pct = 100;
 
     const char* step = "Opening module";
-    if (pct >= 100) step = "Injection";
+    if (pct >= 100) step = "Success";
     else if (pct >= 74) step = "Mapping image";
     else if (pct >= 42) step = "Resolving imports";
     else if (pct >= 18) step = "Reading headers";
@@ -1287,7 +1522,7 @@ static void DrawInject()
     dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), IM_COL32(36, 36, 36, 255), 2.f);
     float fw = bw * g_inject;
     if (fw > 0.5f)
-        dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + fw, by + bh), IM_COL32(244, 244, 244, 255), 2.f);
+        dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + fw, by + bh), U32(kGreen), 2.f);
     if (g_inject > 0.01f && g_inject < 1.f)
     {
         float cap = bx + fw;
@@ -1298,6 +1533,19 @@ static void DrawInject()
     std::snprintf(num, sizeof(num), "%d%%", pct);
     center(num, 232.f, kText, 1.35f, true);
     center(step, 268.f, kMuted, 1.f, false);
+
+    if (u >= 1.f && !g_spark_sent)
+    {
+        StartSparks(wp.x + ws.x * 0.5f, wp.y + ws.y * 0.48f);
+        g_spark_sent = true;
+    }
+    if (u >= 1.f)
+    {
+        float fade = 1.f - (g_inject_hold / 1.35f);
+        if (fade < 0.f) fade = 0.f;
+        dl->AddCircle(ImVec2(wp.x + ws.x * 0.5f, wp.y + ws.y * 0.48f), g_inject_hold * 210.f, U32(kGreen, fade), 64, 1.4f);
+    }
+    DrawSparks(dt);
 }
 
 static void DrawFront()
@@ -1357,12 +1605,15 @@ int main(int, char**)
 
     g_font = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 16.f * g_dpi);
     g_bold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 16.f * g_dpi);
+    g_mono = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\consola.ttf", 14.f * g_dpi);
     if (!g_font) g_font = io.Fonts->AddFontDefault();
     if (!g_bold) g_bold = g_font;
+    if (!g_mono) g_mono = g_font;
 
     ImGui_ImplWin32_Init(g_hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
     LoadProfiles();
+    LoadTheme();
     LoadAccess();
 
     bool done = false;
@@ -1400,6 +1651,7 @@ int main(int, char**)
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
+        ApplyStyle();
 
         if (g_font) ImGui::PushFont(g_font);
 
@@ -1429,6 +1681,8 @@ int main(int, char**)
         if (page_w < 40.f) page_w = 40.f;
         DrawPage(page_w, body_h);
         }
+        if (g_front == Front_Menu || g_front == Front_Inject)
+            DrawAtmosphere();
         ImGui::End();
         ImGui::PopStyleColor();
         ImGui::PopStyleVar();
